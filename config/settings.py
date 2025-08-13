@@ -34,14 +34,32 @@ ALLOWED_HOSTS: list[str] = []
 
 # Application definition
 
-INSTALLED_APPS = [
+DJANGO_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "django.contrib.postgres",
 ]
+
+DRF_APPS = [
+    "rest_framework",
+]
+
+PROJECT_APPS = [
+    "crawl",
+    "analysis",
+    "sharing",
+]
+
+INSTALLED_APPS = DJANGO_APPS + DRF_APPS + PROJECT_APPS
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
+}
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
