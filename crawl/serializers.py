@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Tuple
 from rest_framework import serializers
 
+from .models import CrawlJob
 from .utils.urls import normalize_url
 
 
@@ -84,3 +85,20 @@ class InvalidUrlSerializer(serializers.Serializer):
 class UrlsValidationResponseSerializer(serializers.Serializer):
     valid = ValidUrlSerializer(many=True)
     invalid = InvalidUrlSerializer(many=True)
+
+
+class CreatedJobSerializer(serializers.ModelSerializer):
+    """Короткое представление только что созданного задания."""
+
+    class Meta:
+        model = CrawlJob
+        fields = ("id", "url", "status")
+
+
+class CreateJobsResponseSerializer(serializers.Serializer):
+    """Итог ответа эндпоинта создания заданий."""
+
+    created = CreatedJobSerializer(many=True)
+    invalid = UrlsValidationResponseSerializer().fields[
+        "invalid"
+    ]  # тот же формат invalid
