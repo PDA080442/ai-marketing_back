@@ -1,12 +1,16 @@
 from django.db import models
 from django.contrib.postgres.indexes import GinIndex
+import uuid
 
 
 class Scan(models.Model):
-    """Группа запусков (пакет URL’ов) — удобно для серии проверок."""
+    """Группа запусков (пакет URL’ов)."""
 
     title = models.CharField(max_length=120)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    # Уникальный токен партии
+    token = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
 
     def __str__(self) -> str:
         return self.title
