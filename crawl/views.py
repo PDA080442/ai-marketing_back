@@ -24,6 +24,8 @@ class InputUrlsCreateView(APIView):
     """
 
     def post(self, request, *args, **kwargs):
+        from .tasks import process_crawl_job
+
         # 1) Валидирует вход
         inp = InputUrlsSerializer(data=request.data)
         inp.is_valid(raise_exception=True)
