@@ -88,17 +88,14 @@ class UrlsValidationResponseSerializer(serializers.Serializer):
 
 
 class CreatedJobSerializer(serializers.ModelSerializer):
-    """Короткое представление только что созданного задания."""
-
     class Meta:
         model = CrawlJob
         fields = ("id", "url", "status")
 
 
 class CreateJobsResponseSerializer(serializers.Serializer):
-    """Итог ответа эндпоинта создания заданий."""
-
+    token = serializers.CharField()
     created = CreatedJobSerializer(many=True)
-    invalid = UrlsValidationResponseSerializer().fields[
-        "invalid"
-    ]  # тот же формат invalid
+    from .serializers import InvalidUrlSerializer as _Invalid
+
+    invalid = _Invalid(many=True)

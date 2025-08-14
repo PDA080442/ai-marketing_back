@@ -5,7 +5,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 
-from .models import CrawlJob
+from .models import CrawlJob, Scan
 from .serializers import (
     InputUrlsSerializer,
     CreatedJobSerializer,
@@ -16,38 +16,40 @@ from .serializers import (
 class InputUrlsCreateView(APIView):
     """
     POST /input/urls/
-    Принимает массив URL'ов, валидирует/нормализует, создаёт CrawlJob со статусом 'queued'.
-    Возвращает списки созданных и отклонённых.
+    Принимает массив URL'ов, валидирует/нормализует, создаёт CrawlJob со статусом 'queued',
+    группируя их в Scan с уникальным token. Возвращает token + created + invalid.
     """
 
     def post(self, request, *args, **kwargs):
-        # 1) Валидация входа (нормализация, дедупликация в батче)
+        # 1) Валидирует вход
         inp = InputUrlsSerializer(data=request.data)
         inp.is_valid(raise_exception=True)
         valid = inp.validated_data["valid"]
         invalid = inp.validated_data["invalid"]
 
         if not valid:
-            # Ни один URL не прошёл валидацию — отдаём 400 с причинами
             return Response(
                 {"detail": "no_valid_urls", "invalid": invalid},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # 2) Создание заданий
-        # В PoC просто создаёт по каждому валидному URL новую запись.
-        jobs_to_create = [CrawlJob(url=item["normalized"]) for item in valid]
-
+        # 2) Создаёт партию (Scan) и джобы в транзакции
         with transaction.atomic():
+            scan = Scan.objects.create(
+                title="Input batch"
+            )  # token генерится автоматически
+            jobs_to_create = [
+                CrawlJob(scan=scan, url=item["normalized"]) for item in valid
+            ]
             created_jobs = CrawlJob.objects.bulk_create(jobs_to_create)
-            # Postgres вернёт PK сразу
 
-        # 3) Ответ
-        created_payload = CreatedJobSerializer(created_jobs, many=True).data
-        resp = {"created": created_payload, "invalid": invalid}
-
-        # Сериалайзер ответа зафиксирует схему (поймает ошибки, если формат не совпадает)
-        out = CreateJobsResponseSerializer(data=resp)
-        out.is_valid(raise_exception=True)
+        # 3) Сериализует ответ c token
+        payload = {
+            "token": str(scan.token),
+            "created": CreatedJobSerializer(created_jobs, many=True).data,
+            "invalid": invalid,
+        }
+        out = CreateJobsResponseSerializer(data=payload)
+        out.is_valid(raise_exception=True)  # страховка схемы
 
         return Response(out.validated_data, status=status.HTTP_201_CREATED)
