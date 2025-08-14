@@ -6,6 +6,6 @@ app_name = "crawl"
 urlpatterns = [
     path("input/urls/", InputUrlsCreateView.as_view(), name="input-urls"),
     path(
-        "queue", QueueListView.as_view(), name="queue"
+        "api/queue", QueueListView.as_view(), name="queue"
     ),  # даёт /queue и /queue?{token}
 ]
