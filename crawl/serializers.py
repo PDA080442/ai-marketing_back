@@ -99,3 +99,19 @@ class CreateJobsResponseSerializer(serializers.Serializer):
     from .serializers import InvalidUrlSerializer as _Invalid
 
     invalid = _Invalid(many=True)
+
+
+class QueueProgressSerializer(serializers.Serializer):
+    # Ровно те три статуса, которые ожидает фронт
+    status = serializers.ChoiceField(choices=["queued", "processing", "done"])
+
+
+class QueueItemSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    url = serializers.CharField()
+    progress = QueueProgressSerializer()
+
+
+class QueueListResponseSerializer(serializers.Serializer):
+    # Возвращает объект с массивом items
+    items = QueueItemSerializer(many=True)
