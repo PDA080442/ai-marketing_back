@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Tuple
 from rest_framework import serializers
 
-from .models import CrawlJob
+from .models import CrawlJob, Scan
 from .utils.urls import normalize_url
 
 
@@ -115,3 +115,61 @@ class QueueItemSerializer(serializers.Serializer):
 class QueueListResponseSerializer(serializers.Serializer):
     # Возвращает объект с массивом items
     items = QueueItemSerializer(many=True)
+
+
+class QueueTokenQuerySerializer(serializers.Serializer):
+    # Валидатор токена для запросов, где токен приходит в query (?token=<uuid>).
+    token = serializers.UUIDField()
+
+
+class QueueDeleteSerializer(serializers.Serializer):
+    # Валидация и выполнение удаления одного задания по id и token'у батча.
+    token = serializers.UUIDField()
+    id = serializers.IntegerField(min_value=1)
+
+    # В save() понадобится доступ к найденным объектам
+    _scan: Scan | None = None
+    _job: CrawlJob | None = None
+
+    def validate(self, attrs):
+        token = attrs["token"]
+        job_id = attrs["id"]
+
+        # 1) найти батч (Scan)
+        try:
+            scan = Scan.objects.get(token=token)
+        except Scan.DoesNotExist:
+            raise serializers.ValidationError({"token": "not_found"})
+
+        # 2) найти задание в этом батче
+        try:
+            job = CrawlJob.objects.get(pk=job_id, scan=scan)
+        except CrawlJob.DoesNotExist:
+            raise serializers.ValidationError({"id": "not_found"})
+
+        self._scan = scan
+        self._job = job
+        return attrs
+
+    def save(self, **kwargs):
+        """
+        Пытается отменить фоновую задачу (если она ещё в очереди или в работе), затем удаляет запись
+        Возвращает минимальный payload для фронта
+        """
+        job = self._job
+        assert job is not None
+
+        if job.celery_task_id and job.status in ("queued", "running"):
+            try:
+                # локальный импорт, чтобы избежать циклов
+                from config.celery import app
+
+                app.control.revoke(job.celery_task_id, terminate=True, signal="SIGTERM")
+            except Exception:
+                # даже если revoke не сработал, строку уберёт
+                pass
+
+        jid = job.id
+        job.delete()  # каскадно удалит связанные PageSnapshot благодаря FK(CASCADE)
+
+        return {"deleted": True, "id": jid}

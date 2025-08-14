@@ -1,11 +1,17 @@
 from django.urls import path
-from .views import InputUrlsCreateView, QueueListView
+from .views import InputUrlsCreateView, QueueLinkListView, QueueLinkDeleteView
 
 app_name = "crawl"
 
 urlpatterns = [
+    # POST отправка url
     path("input/urls/", InputUrlsCreateView.as_view(), name="input-urls"),
+    # GET список очереди по токену
+    path("queue/link", QueueLinkListView.as_view(), name="queue-link-list"),
+    # DELETE одна ссылка по id (+ token в query)
     path(
-        "api/queue", QueueListView.as_view(), name="queue"
-    ),  # даёт /queue и /queue?{token}
+        "queue/link/<int:job_id>",
+        QueueLinkDeleteView.as_view(),
+        name="queue-link-delete",
+    ),
 ]
