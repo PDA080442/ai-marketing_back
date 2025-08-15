@@ -7,6 +7,13 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 
+from drf_spectacular.utils import (
+    extend_schema,
+    OpenApiParameter,
+    OpenApiExample,
+)
+from drf_spectacular.types import OpenApiTypes
+
 from .models import CrawlJob, Scan
 from .serializers import (
     InputUrlsSerializer,
@@ -19,6 +26,52 @@ from .serializers import (
 )
 
 
+@extend_schema(
+    tags=["Input"],
+    summary="Submit URLs and enqueue crawl jobs",
+    description=(
+        "Accepts an array of URLs, validates & normalizes them, creates crawl jobs with status 'queued', "
+        "enqueues background processing via Celery, and returns a batch token along with created/invalid lists."
+    ),
+    request=InputUrlsSerializer,
+    responses={
+        201: CreateJobsResponseSerializer,
+        400: OpenApiTypes.OBJECT,
+    },
+    examples=[
+        OpenApiExample(
+            "Request example",
+            value={
+                "url": [
+                    "example.com",
+                    "https://тест.рф/path привет",
+                    "http://",
+                    "javascript:alert(1)",
+                ]
+            },
+            request_only=True,
+        ),
+        OpenApiExample(
+            "Response example (201)",
+            value={
+                "token": "a3c1c5a7-5f0c-4f5c-9d7e-7f1e1b1fd3a4",
+                "created": [
+                    {"id": 12, "url": "https://example.com/", "status": "queued"},
+                    {
+                        "id": 13,
+                        "url": "https://xn--e1aybc.xn--p1ai/path%20привет",
+                        "status": "queued",
+                    },
+                ],
+                "invalid": [
+                    {"original": "http://", "reason": "empty_host"},
+                    {"original": "javascript:alert(1)", "reason": "disallowed_scheme"},
+                ],
+            },
+            response_only=True,
+        ),
+    ],
+)
 class InputUrlsCreateView(APIView):
     """
     POST /input/urls/
@@ -71,6 +124,50 @@ class InputUrlsCreateView(APIView):
         return Response(out.validated_data, status=status.HTTP_201_CREATED)
 
 
+@extend_schema(
+    tags=["Queue"],
+    summary="List queue items by batch token",
+    description=(
+        "Returns the list of queue items for the given batch token. "
+        "Maps DB statuses (queued/running/done/error) to UI statuses (queued/processing/done). "
+        "Supports both `/queue/link?token=<uuid>` and `/queue/link/?token=<uuid>`."
+    ),
+    parameters=[
+        OpenApiParameter(
+            name="token",
+            type=OpenApiTypes.UUID,
+            location=OpenApiParameter.QUERY,
+            description="Batch token returned from POST /input/urls/",
+            required=True,
+        ),
+    ],
+    responses={200: QueueListResponseSerializer, 400: OpenApiTypes.OBJECT},
+    examples=[
+        OpenApiExample(
+            "Queue list example",
+            value={
+                "items": [
+                    {
+                        "id": 12,
+                        "url": "https://example.com/",
+                        "progress": {"status": "queued"},
+                    },
+                    {
+                        "id": 13,
+                        "url": "https://leetcode.com/",
+                        "progress": {"status": "processing"},
+                    },
+                    {
+                        "id": 14,
+                        "url": "https://apps.skillfactory.ru/",
+                        "progress": {"status": "done"},
+                    },
+                ]
+            },
+            response_only=True,
+        ),
+    ],
+)
 class QueueLinkListView(APIView):
     """
     GET /queue/link?token=<uuid>
@@ -119,6 +216,35 @@ class QueueLinkListView(APIView):
         return Response(out.data, status=status.HTTP_200_OK)
 
 
+@extend_schema(
+    tags=["Queue"],
+    summary="Delete a single queue item by ID",
+    description=(
+        "Deletes a single queue item within the batch identified by `token`. "
+        "Best-effort Celery revoke is attempted when the job is still queued/processing."
+    ),
+    parameters=[
+        OpenApiParameter(
+            name="token",
+            type=OpenApiTypes.UUID,
+            location=OpenApiParameter.QUERY,
+            description="Batch token returned from POST /input/urls/",
+            required=True,
+        ),
+    ],
+    responses={
+        200: OpenApiTypes.OBJECT,
+        400: OpenApiTypes.OBJECT,
+        404: OpenApiTypes.OBJECT,
+    },
+    examples=[
+        OpenApiExample(
+            "Delete response example",
+            value={"deleted": True, "id": 13},
+            response_only=True,
+        )
+    ],
+)
 class QueueLinkDeleteView(APIView):
     """
     DELETE /queue/link/<id>?token=<uuid>
