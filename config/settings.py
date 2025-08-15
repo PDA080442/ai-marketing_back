@@ -48,6 +48,7 @@ DJANGO_APPS = [
 
 DRF_APPS = [
     "rest_framework",
+    "drf_spectacular",
 ]
 
 THIRD_PARTY_APPS = [
@@ -65,6 +66,30 @@ INSTALLED_APPS = DJANGO_APPS + DRF_APPS + THIRD_PARTY_APPS + PROJECT_APPS
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "AI Marketing Content Crawler API",
+    "DESCRIPTION": (
+        "API for submitting page URLs, enqueueing crawl jobs, and returning queue status/results. "
+        "Implements Playwright-based crawling (PoC) and Celery task processing."
+    ),
+    "VERSION": "0.1.0",
+    "SERVE_INCLUDE_SCHEMA": False,  # отдаёт схему на отдельном роуте
+    "SCHEMA_PATH_PREFIX": r"/",  # корень
+    # Документирует тэги (descriptions in English as requested)
+    "TAGS": [
+        {
+            "name": "Input",
+            "description": "Submit one or more URLs, validate & normalize them, and enqueue crawl jobs. "
+            "Returns a batch token to track progress.",
+        },
+        {
+            "name": "Queue",
+            "description": "Fetch queue items by batch token and delete a single queue item by ID.",
+        },
+    ],
 }
 
 MIDDLEWARE = [
