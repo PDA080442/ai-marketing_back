@@ -5,58 +5,70 @@ from django.db import transaction
 from django.utils import timezone
 
 from .models import CrawlJob, PageSnapshot
+from .services.user_agent import pick_user_agent
 from .services.render import render_page, RenderError
 
 
 @shared_task(bind=True, ignore_result=False)
 def process_crawl_job(self, job_id: int) -> dict:
     """
-    queued -> running -> done | error
-    Рендерит страницу через Playwright и сохраняет снапшот.
+    Обрабатывает одно задание:
+      queued -> running -> done | error
+
+    Рендерит страницу (Playwright) и сохраняет снапшот
     """
-    # Берёт задание под блокировку, сразу переводит в running
+    # 1) забираем задание и переводим в RUNNING (минимальная критическая секция)
     try:
         with transaction.atomic():
             job = CrawlJob.objects.select_for_update().get(pk=job_id)
-
-            # если задание уже не в очереди - выходит
             if job.status not in (CrawlJob.Status.QUEUED, CrawlJob.Status.RUNNING):
+                print(f"[task] skip job_id={job_id} bad_state={job.status}")
                 return {"ok": False, "reason": "bad_state", "status": job.status}
 
             job.status = CrawlJob.Status.RUNNING
             job.started_at = timezone.now()
             job.save(update_fields=["status", "started_at"])
+            print(f"[task] job_id={job_id} -> RUNNING url={job.url}")
+
     except CrawlJob.DoesNotExist:
+        print(f"[task] job_id={job_id} not found")
         return {"ok": False, "reason": "job_not_found"}
 
     try:
-        # рендер
-        r = render_page(
-            job.url
-        )  # возвращает final_url, http_status, html, text, user_agent
+        # 2) выбираем UA и рендерим
+        ua = pick_user_agent(getattr(job, "token", None), job.url)
+        print(f"[task] UA[{job_id}] = {ua[:70]}...")
 
-        # сохраняет/обновляет снапшот страницы
-        PageSnapshot.objects.update_or_create(
+        result = render_page(job.url, user_agent=ua)
+        print(
+            f"[task] rendered[{job_id}] status={result.http_status} final={result.final_url}"
+        )
+
+        # 3) сохраняем/обновляем снапшот (ВАЖНО: сохранить кортеж в obj, created)
+        obj, created = PageSnapshot.objects.update_or_create(
             job=job,
             defaults={
                 "url": job.url,
-                "final_url": r.final_url,
-                "http_status": r.http_status,
-                "html": r.html,
-                "text": r.text,
-                # meta и screenshot добавим в задачах по извлечению метаданных/скриншотам
-                "meta": {},
-                "screenshot": "",
-                "user_agent": getattr(r, "user_agent", ""),
-                "updated_at": timezone.now(),
+                "final_url": result.final_url,
+                "http_status": result.http_status,
+                "html": result.html,
+                "text": result.text,
+                "meta": {},  # заполним в AMCC-42
+                "screenshot": "",  # заполним в AMCC-41
+                "user_agent": ua,
             },
         )
+        print(
+            f"[task] snapshot[{job_id}] {'CREATED' if created else 'UPDATED'} id={obj.id}"
+        )
 
+        # 4) DONE
         with transaction.atomic():
             job.status = CrawlJob.Status.DONE
             job.finished_at = timezone.now()
             job.error = ""
             job.save(update_fields=["status", "finished_at", "error"])
+            print(f"[task] job_id={job_id} -> DONE")
 
         return {"ok": True, "job_id": job.id}
 
@@ -66,6 +78,7 @@ def process_crawl_job(self, job_id: int) -> dict:
             job.finished_at = timezone.now()
             job.error = f"{e.code}: {e.message}"
             job.save(update_fields=["status", "finished_at", "error"])
+        print(f"[task] RenderError[{job_id}] {e.code}: {e.message}")
         return {"ok": False, "reason": e.code}
 
     except Exception as e:
@@ -74,4 +87,5 @@ def process_crawl_job(self, job_id: int) -> dict:
             job.finished_at = timezone.now()
             job.error = str(e)
             job.save(update_fields=["status", "finished_at", "error"])
+        print(f"[task] Exception[{job_id}] {e!r}")
         return {"ok": False, "reason": "exception", "detail": str(e)}
