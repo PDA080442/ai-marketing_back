@@ -1,6 +1,7 @@
 # crawl/tasks.py
 from __future__ import annotations
 
+import time
 from celery import shared_task
 from django.db import transaction
 from django.utils import timezone
@@ -8,6 +9,7 @@ from django.utils import timezone
 from .models import CrawlJob, PageSnapshot
 from .services.user_agent import pick_user_agent
 from .services.render import render_page, RenderError
+from .services.metadata import extract_metadata  # <-- импорт
 
 
 @shared_task(bind=True, ignore_result=False)
@@ -16,9 +18,8 @@ def process_crawl_job(self, job_id: int) -> dict:
     Обработка одного задания:
       queued -> running -> done | error
 
-    Рендерит страницу (Playwright) и сохраняет снапшот.
+    Рендерит страницу (Playwright), извлекает метаданные и сохраняет снапшот.
     """
-    # 1) забираем задание и переводим в RUNNING под блокировкой
     try:
         with transaction.atomic():
             job = CrawlJob.objects.select_for_update().get(pk=job_id)
@@ -36,17 +37,39 @@ def process_crawl_job(self, job_id: int) -> dict:
         return {"ok": False, "reason": "job_not_found"}
 
     try:
-        # 2) выбираем UA согласно стратегии
         ua = pick_user_agent(getattr(job, "token", None), job.url)
         print(f"[task] UA[{job_id}] = {ua[:70]}...")
 
-        # 3) рендер страницы + скриншот
-        result = render_page(job.url, user_agent=ua)
-        print(
-            f"[task] rendered[{job_id}] status={result.http_status} final={result.final_url} shot={bool(result.screenshot)}"
-        )
+        # === retry loop ===
+        max_retries = 3
+        retry_delay = 5
+        result = None
 
-        # 4) сохраняем/обновляем снапшот
+        for attempt in range(1, max_retries + 1):
+            try:
+                result = render_page(job.url, user_agent=ua)
+                print(
+                    f"[task] rendered[{job_id}] status={result.http_status} final={result.final_url} shot={bool(result.screenshot)}"
+                )
+                break  # успех → выходим из цикла
+            except RenderError as e:
+                print(
+                    f"[task] RenderError attempt {attempt}/{max_retries} for job {job_id}: {e}"
+                )
+                if attempt < max_retries:
+                    time.sleep(retry_delay)
+                else:
+                    raise  # пробросим дальше → упадём в RenderError-блок ниже
+
+        # === извлечение метаданных ===
+        meta = {}
+        try:
+            meta = extract_metadata(result.html)
+            print(f"[task] extracted metadata keys: {list(meta.keys())}")
+        except Exception as e:
+            print(f"[task] metadata extraction failed: {e}")
+
+        # === сохраняем снапшот ===
         obj, created = PageSnapshot.objects.update_or_create(
             job=job,
             defaults={
@@ -55,8 +78,8 @@ def process_crawl_job(self, job_id: int) -> dict:
                 "http_status": result.http_status,
                 "html": result.html,
                 "text": result.text,
-                "meta": {},  # заполним отдельно (задача «Извлечение метаданных»)
-                "screenshot": result.screenshot,  # <-- путь к PNG из render_page
+                "meta": meta,
+                "screenshot": result.screenshot,
                 "user_agent": ua,
             },
         )
@@ -64,7 +87,7 @@ def process_crawl_job(self, job_id: int) -> dict:
             f"[task] snapshot[{job_id}] {'CREATED' if created else 'UPDATED'} id={obj.id}"
         )
 
-        # 5) DONE
+        # === DONE ===
         with transaction.atomic():
             job.status = CrawlJob.Status.DONE
             job.finished_at = timezone.now()
