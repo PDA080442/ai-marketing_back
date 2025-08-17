@@ -1,3 +1,4 @@
+# crawl/tasks.py
 from __future__ import annotations
 
 from celery import shared_task
@@ -12,12 +13,12 @@ from .services.render import render_page, RenderError
 @shared_task(bind=True, ignore_result=False)
 def process_crawl_job(self, job_id: int) -> dict:
     """
-    Обрабатывает одно задание:
+    Обработка одного задания:
       queued -> running -> done | error
 
-    Рендерит страницу (Playwright) и сохраняет снапшот
+    Рендерит страницу (Playwright) и сохраняет снапшот.
     """
-    # 1) забираем задание и переводим в RUNNING (минимальная критическая секция)
+    # 1) забираем задание и переводим в RUNNING под блокировкой
     try:
         with transaction.atomic():
             job = CrawlJob.objects.select_for_update().get(pk=job_id)
@@ -35,16 +36,17 @@ def process_crawl_job(self, job_id: int) -> dict:
         return {"ok": False, "reason": "job_not_found"}
 
     try:
-        # 2) выбираем UA и рендерим
+        # 2) выбираем UA согласно стратегии
         ua = pick_user_agent(getattr(job, "token", None), job.url)
         print(f"[task] UA[{job_id}] = {ua[:70]}...")
 
+        # 3) рендер страницы + скриншот
         result = render_page(job.url, user_agent=ua)
         print(
-            f"[task] rendered[{job_id}] status={result.http_status} final={result.final_url}"
+            f"[task] rendered[{job_id}] status={result.http_status} final={result.final_url} shot={bool(result.screenshot)}"
         )
 
-        # 3) сохраняем/обновляем снапшот (ВАЖНО: сохранить кортеж в obj, created)
+        # 4) сохраняем/обновляем снапшот
         obj, created = PageSnapshot.objects.update_or_create(
             job=job,
             defaults={
@@ -53,8 +55,8 @@ def process_crawl_job(self, job_id: int) -> dict:
                 "http_status": result.http_status,
                 "html": result.html,
                 "text": result.text,
-                "meta": {},  # заполним в AMCC-42
-                "screenshot": "",  # заполним в AMCC-41
+                "meta": {},  # заполним отдельно (задача «Извлечение метаданных»)
+                "screenshot": result.screenshot,  # <-- путь к PNG из render_page
                 "user_agent": ua,
             },
         )
@@ -62,7 +64,7 @@ def process_crawl_job(self, job_id: int) -> dict:
             f"[task] snapshot[{job_id}] {'CREATED' if created else 'UPDATED'} id={obj.id}"
         )
 
-        # 4) DONE
+        # 5) DONE
         with transaction.atomic():
             job.status = CrawlJob.Status.DONE
             job.finished_at = timezone.now()
