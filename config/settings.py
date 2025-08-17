@@ -19,6 +19,11 @@ import environ
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+MEDIA_ROOT = (BASE_DIR / "media").resolve()
+MEDIA_URL = "/media/"
+
+# Куда класть скриншоты Playwright (используется в render.py)
+SCREENSHOTS_DIR = MEDIA_ROOT / "screenshots"
 
 
 # Quick-start development settings - unsuitable for production
