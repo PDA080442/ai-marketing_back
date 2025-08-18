@@ -17,4 +17,7 @@ class DomNodeTypeSer(serializers.Serializer):
 
 class PageTextSer(serializers.Serializer):
     id = serializers.IntegerField()
-    content = serializers.CharField()
+    content = serializers.ListField(
+        child=serializers.CharField(),
+        allow_empty=True,
+    )

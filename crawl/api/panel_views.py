@@ -280,13 +280,43 @@ class DomView(APIView):
 )
 class TextView(APIView):
     """
-    GET /panel/text/ -> PageText
-    content = PageSnapshot.text
+    GET /panel/text/ -> { id: number, content: string[] }
     """
 
     def get(self, request):
+        import re
+
         ps = _latest_snapshot()
-        payload = (
-            {"id": ps.id, "content": ps.text or ""} if ps else {"id": 0, "content": ""}
-        )
+        if not ps:
+            return Response(PageTextSer({"id": 0, "content": []}).data)
+
+        raw = ps.text or ""
+
+        # 1) нормализуем переносы строк
+        txt = raw.replace("\r", "\n")
+        txt = re.sub(r"\n{3,}", "\n\n", txt).strip()
+
+        # 2) разбиваём на абзацы/строки
+        paragraphs = [p.strip() for p in re.split(r"\n{2,}|\n", txt) if p.strip()]
+
+        chunks: list[str] = []
+        for p in paragraphs:
+            # если абзац длинный — разбиваем на предложения по . ! ? …
+            pieces = re.split(r"(?<=[\.\!\?…])\s+", p) if len(p) > 160 else [p]
+            for s in pieces:
+                s = s.strip()
+                # отсеиваем мусор/очень короткие куски
+                if len(s) < 8:
+                    continue
+                chunks.append(s)
+
+        # 3) уберём дубли, сохраняя порядок
+        seen: set[str] = set()
+        dedup: list[str] = []
+        for s in chunks:
+            if s not in seen:
+                seen.add(s)
+                dedup.append(s)
+
+        payload = {"id": ps.id, "content": dedup}
         return Response(PageTextSer(payload).data)
