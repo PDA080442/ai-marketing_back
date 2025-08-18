@@ -12,7 +12,6 @@ from rest_framework.response import Response
 from drf_spectacular.utils import extend_schema, OpenApiResponse, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
 
-
 from crawl.models import PageSnapshot
 from .gallery_serializers import ScreenshotItemSer, ScreenshotDownloadSer
 
@@ -23,9 +22,14 @@ except Exception:
     Image = None  # type: ignore
 
 
-def _abs_media_url(rel_path: str) -> str:
+def _abs_media_url(request, rel_path: str) -> str:
+    """
+    Делает абсолютный URL для отдачи фронту.
+    Пример: /media/screenshots/.. -> http://localhost:8000/media/screenshots/..
+    """
     base = settings.MEDIA_URL.rstrip("/") + "/"
-    return iri_to_uri(urljoin(base, rel_path))
+    rel_url = iri_to_uri(urljoin(base, str(rel_path).lstrip("/")))
+    return request.build_absolute_uri(rel_url)
 
 
 def _get_image_size(full_path: Path) -> tuple[int, int]:
@@ -57,13 +61,13 @@ class ScreenshotListView(APIView):
 
         items = []
         for ps in qs:
-            rel = ps.screenshot
+            rel = ps.screenshot  # ожидаем путь внутри MEDIA_ROOT/MEDIA_URL
             full = Path(settings.MEDIA_ROOT) / rel
             width, height = _get_image_size(full)
             items.append(
                 {
                     "id": str(ps.id),
-                    "url": _abs_media_url(rel),
+                    "url": _abs_media_url(request, rel),
                     "alt": (ps.meta or {}).get("title") or ps.final_url or ps.url,
                     "width": width,
                     "height": height,
@@ -77,6 +81,7 @@ class ScreenshotListView(APIView):
             )
 
         return Response(ScreenshotItemSer(items, many=True).data)
+
 
 @extend_schema(
     tags=["Gallery"],
@@ -115,7 +120,7 @@ class ScreenshotDownloadView(APIView):
 
         data = {
             "id": str(ps.id),
-            "url": _abs_media_url(rel),
+            "url": _abs_media_url(request, rel),
             "fileName": full.name,
         }
         return Response(ScreenshotDownloadSer(data).data)
