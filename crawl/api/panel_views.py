@@ -6,6 +6,11 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 
+from drf_spectacular.utils import extend_schema, OpenApiResponse, OpenApiParameter
+
+
+
+
 from crawl.models import PageSnapshot
 from crawl.services.dom import html_to_dom_tree
 from .panel_serializers import MetaTypeSer, DomNodeTypeSer, PageTextSer
@@ -14,7 +19,12 @@ from .panel_serializers import MetaTypeSer, DomNodeTypeSer, PageTextSer
 def _latest_snapshot() -> PageSnapshot | None:
     return PageSnapshot.objects.order_by("-id").first()
 
-
+@extend_schema(
+    tags=["Panel"],
+    summary="Get page metadata",
+    description="Возвращает список метаданных из последнего снимка страницы",
+    responses={200: MetaTypeSer(many=True)},
+)
 class MetadataView(APIView):
     """
     GET /panel/metadata/  -> Array<MetaType>
@@ -84,7 +94,12 @@ class MetadataView(APIView):
         data = MetaTypeSer(items, many=True).data
         return Response(data)
 
-
+@extend_schema(
+    tags=["Panel"],
+    summary="Get DOM tree",
+    description="Возвращает DOM-структуру (дерево) из последнего снимка страницы",
+    responses={200: DomNodeTypeSer},
+)
 class DomView(APIView):
     """
     GET /panel/dom/  -> DomNodeType
@@ -100,7 +115,12 @@ class DomView(APIView):
         data = DomNodeTypeSer(tree).data
         return Response(data)
 
-
+@extend_schema(
+    tags=["Panel"],
+    summary="Get extracted page text",
+    description="Возвращает извлечённый из последнего снимка текст страницы",
+    responses={200: PageTextSer},
+)
 class TextView(APIView):
     """
     GET /panel/text/ -> PageText

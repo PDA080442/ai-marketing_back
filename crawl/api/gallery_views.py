@@ -9,6 +9,10 @@ from django.utils.encoding import iri_to_uri
 from rest_framework.views import APIView
 from rest_framework.response import Response
 
+from drf_spectacular.utils import extend_schema, OpenApiResponse, OpenApiParameter
+from drf_spectacular.types import OpenApiTypes
+
+
 from crawl.models import PageSnapshot
 from .gallery_serializers import ScreenshotItemSer, ScreenshotDownloadSer
 
@@ -34,6 +38,12 @@ def _get_image_size(full_path: Path) -> tuple[int, int]:
         return (0, 0)
 
 
+@extend_schema(
+    tags=["Gallery"],
+    summary="List page screenshots",
+    description="Возвращает список доступных скриншотов с метаданными",
+    responses={200: ScreenshotItemSer(many=True)},
+)
 class ScreenshotListView(APIView):
     """
     GET /gallery/screenshot/ -> ScreenshotItem[]
@@ -68,7 +78,21 @@ class ScreenshotListView(APIView):
 
         return Response(ScreenshotItemSer(items, many=True).data)
 
-
+@extend_schema(
+    tags=["Gallery"],
+    summary="Download screenshot by ID",
+    description="Возвращает ссылку на файл скриншота и рекомендуемое имя",
+    parameters=[
+        OpenApiParameter(
+            name="pk",
+            type=OpenApiTypes.INT,
+            location=OpenApiParameter.PATH,
+            description="ID PageSnapshot",
+            required=True,
+        )
+    ],
+    responses={200: ScreenshotDownloadSer},
+)
 class ScreenshotDownloadView(APIView):
     """
     GET /gallery/screenshot/{id}/download/ -> ScreenshotDownload

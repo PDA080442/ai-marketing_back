@@ -85,15 +85,13 @@ SPECTACULAR_SETTINGS = {
     "SCHEMA_PATH_PREFIX": r"/",  # корень
     # Документирует тэги (descriptions in English as requested)
     "TAGS": [
+        {"name": "Input", "description": "Submit URLs and enqueue crawl jobs"},
+        {"name": "Queue", "description": "Queue operations"},
         {
-            "name": "Input",
-            "description": "Submit one or more URLs, validate & normalize them, and enqueue crawl jobs. "
-            "Returns a batch token to track progress.",
+            "name": "Panel",
+            "description": "Metadata, DOM, and text from latest snapshot",
         },
-        {
-            "name": "Queue",
-            "description": "Fetch queue items by batch token and delete a single queue item by ID.",
-        },
+        {"name": "Gallery", "description": "List and download screenshots"},
     ],
 }
 
