@@ -47,10 +47,10 @@ class CrawlJob(models.Model):
 
 
 class PageSnapshot(models.Model):
-    """Результат рендера страницы (HTML/текст/мета/скриншот)."""
+    """Результат рендера страницы (HTML/текст/мета/скриншот)"""
 
     job = models.ForeignKey(
-        CrawlJob, on_delete=models.CASCADE, related_name="snapshots"
+        "crawl.CrawlJob", on_delete=models.CASCADE, related_name="snapshots"
     )
     url = models.TextField()
     final_url = models.TextField(blank=True, default="")  # после редиректов
@@ -62,19 +62,26 @@ class PageSnapshot(models.Model):
 
     viewport = models.JSONField(default=dict, blank=True)  # width/height/etc
     performance = models.JSONField(default=dict, blank=True)
-    dom_hash = models.CharField(
-        max_length=64, blank=True, default=""
-    )  # sha256(html) для дедупа
-
+    dom_hash = models.CharField(max_length=64, blank=True, default="")  # sha256(html)
     screenshot = models.CharField(
         max_length=400, blank=True, default=""
     )  # путь к файлу
+
+    # НОВОЕ: фактически использованный UA
+    user_agent = models.TextField(blank=True, default="")
+
+    # НОВОЕ: удобно сортировать по времени последнего апдейта
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)  # <-- новое поле
 
     class Meta:
         indexes = [
             models.Index(fields=["dom_hash"]),
             GinIndex(fields=["meta"]),  # быстрый поиск по jsonb
+        ]
+        # один снапшот на один job (под нашу текущую логику update_or_create)
+        constraints = [
+            models.UniqueConstraint(fields=["job"], name="unique_snapshot_per_job"),
         ]
 
     def __str__(self) -> str:

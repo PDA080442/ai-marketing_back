@@ -17,6 +17,8 @@ Including another URLconf
 
 from django.contrib import admin
 from django.urls import path, include
+from django.conf import settings
+from django.conf.urls.static import static
 from drf_spectacular.views import (
     SpectacularAPIView,
     SpectacularSwaggerView,
@@ -33,8 +35,16 @@ urlpatterns = [
         name="swagger-ui",
     ),
     path(
-        "schema/redoc/", SpectacularRedocView.as_view(url_name="schema"), name="redoc"
+        "schema/redoc/",
+        SpectacularRedocView.as_view(url_name="schema"),
+        name="redoc",
     ),
-    # Crawl
+    # Panel & Gallery API (под фронтовые хуки useApi('/panel') и useApi('/gallery'))
+    path("panel/", include("crawl.api.panel_urls")),
+    path("gallery/", include("crawl.api.gallery_urls")),
+    # Crawl (как и было)
     path("", include("crawl.urls")),
-]
+] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

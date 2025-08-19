@@ -1,67 +1,116 @@
+# crawl/tasks.py
 from __future__ import annotations
 
 import time
 from celery import shared_task
-from django.utils import timezone
 from django.db import transaction
+from django.utils import timezone
 
 from .models import CrawlJob, PageSnapshot
+from .services.user_agent import pick_user_agent
+from .services.render import render_page, RenderError
+from .services.metadata import extract_metadata  # <-- импорт
 
 
 @shared_task(bind=True, ignore_result=False)
 def process_crawl_job(self, job_id: int) -> dict:
     """
-    Воркер Celery: забирает CrawlJob, проставляет статусы:
+    Обработка одного задания:
       queued -> running -> done | error
-    Здесь стоит заглушка crawl (time.sleep). Заменишь на реальный Playwright.
+
+    Рендерит страницу (Playwright), извлекает метаданные и сохраняет снапшот.
     """
     try:
-        job = CrawlJob.objects.select_for_update().get(pk=job_id)
+        with transaction.atomic():
+            job = CrawlJob.objects.select_for_update().get(pk=job_id)
+            if job.status not in (CrawlJob.Status.QUEUED, CrawlJob.Status.RUNNING):
+                print(f"[task] skip job_id={job_id} bad_state={job.status}")
+                return {"ok": False, "reason": "bad_state", "status": job.status}
+
+            job.status = CrawlJob.Status.RUNNING
+            job.started_at = timezone.now()
+            job.save(update_fields=["status", "started_at"])
+            print(f"[task] job_id={job_id} -> RUNNING url={job.url}")
+
     except CrawlJob.DoesNotExist:
+        print(f"[task] job_id={job_id} not found")
         return {"ok": False, "reason": "job_not_found"}
 
-    with transaction.atomic():
-        # старт обработки
-        job.status = CrawlJob.Status.RUNNING  # или "running"
-        job.started_at = timezone.now()
-        job.save(update_fields=["status", "started_at"])
-
     try:
-        # --- ТУТ твой реальный краулинг ---
-        # например: data = crawl_and_capture(job.url)
-        time.sleep(2)  # имитация работы
-        data = {
-            "html": "<html>...</html>",
-            "text": "Example text",
-            "meta": {"title": "Example"},
-            "screenshot_path": "",
-        }
+        ua = pick_user_agent(getattr(job, "token", None), job.url)
+        print(f"[task] UA[{job_id}] = {ua[:70]}...")
 
-        # сохраняем снимок
-        PageSnapshot.objects.create(
+        # === retry loop ===
+        max_retries = 3
+        retry_delay = 5
+        result = None
+
+        for attempt in range(1, max_retries + 1):
+            try:
+                result = render_page(job.url, user_agent=ua)
+                print(
+                    f"[task] rendered[{job_id}] status={result.http_status} final={result.final_url} shot={bool(result.screenshot)}"
+                )
+                break  # успех → выходим из цикла
+            except RenderError as e:
+                print(
+                    f"[task] RenderError attempt {attempt}/{max_retries} for job {job_id}: {e}"
+                )
+                if attempt < max_retries:
+                    time.sleep(retry_delay)
+                else:
+                    raise  # пробросим дальше → упадём в RenderError-блок ниже
+
+        # === извлечение метаданных ===
+        meta = {}
+        try:
+            meta = extract_metadata(result.html)
+            print(f"[task] extracted metadata keys: {list(meta.keys())}")
+        except Exception as e:
+            print(f"[task] metadata extraction failed: {e}")
+
+        # === сохраняем снапшот ===
+        obj, created = PageSnapshot.objects.update_or_create(
             job=job,
-            url=job.url,
-            final_url=job.url,
-            http_status=200,
-            html=data["html"],
-            text=data["text"],
-            meta=data["meta"],
-            screenshot=data.get("screenshot_path", ""),
+            defaults={
+                "url": job.url,
+                "final_url": result.final_url,
+                "http_status": result.http_status,
+                "html": result.html,
+                "text": result.text,
+                "meta": meta,
+                "screenshot": result.screenshot,
+                "user_agent": ua,
+            },
+        )
+        print(
+            f"[task] snapshot[{job_id}] {'CREATED' if created else 'UPDATED'} id={obj.id}"
         )
 
+        # === DONE ===
         with transaction.atomic():
             job.status = CrawlJob.Status.DONE
             job.finished_at = timezone.now()
             job.error = ""
             job.save(update_fields=["status", "finished_at", "error"])
+            print(f"[task] job_id={job_id} -> DONE")
 
-        return {"ok": True}
+        return {"ok": True, "job_id": job.id}
 
-    except Exception as exc:  # noqa: BLE001 — для PoC так ок
+    except RenderError as e:
         with transaction.atomic():
             job.status = CrawlJob.Status.ERROR
             job.finished_at = timezone.now()
-            job.error = str(exc)
+            job.error = f"{e.code}: {e.message}"
             job.save(update_fields=["status", "finished_at", "error"])
-        # пробрасываем текст ошибки в результат
-        return {"ok": False, "reason": "exception", "detail": str(exc)}
+        print(f"[task] RenderError[{job_id}] {e.code}: {e.message}")
+        return {"ok": False, "reason": e.code}
+
+    except Exception as e:
+        with transaction.atomic():
+            job.status = CrawlJob.Status.ERROR
+            job.finished_at = timezone.now()
+            job.error = str(e)
+            job.save(update_fields=["status", "finished_at", "error"])
+        print(f"[task] Exception[{job_id}] {e!r}")
+        return {"ok": False, "reason": "exception", "detail": str(e)}

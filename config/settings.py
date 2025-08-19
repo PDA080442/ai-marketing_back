@@ -19,6 +19,11 @@ import environ
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+MEDIA_ROOT = (BASE_DIR / "media")
+MEDIA_URL = "/media/"
+
+# Куда класть скриншоты Playwright (используется в render.py)
+SCREENSHOTS_DIR = MEDIA_ROOT / "screenshots"
 
 
 # Quick-start development settings - unsuitable for production
@@ -80,15 +85,13 @@ SPECTACULAR_SETTINGS = {
     "SCHEMA_PATH_PREFIX": r"/",  # корень
     # Документирует тэги (descriptions in English as requested)
     "TAGS": [
+        {"name": "Input", "description": "Submit URLs and enqueue crawl jobs"},
+        {"name": "Queue", "description": "Queue operations"},
         {
-            "name": "Input",
-            "description": "Submit one or more URLs, validate & normalize them, and enqueue crawl jobs. "
-            "Returns a batch token to track progress.",
+            "name": "Panel",
+            "description": "Metadata, DOM, and text from latest snapshot",
         },
-        {
-            "name": "Queue",
-            "description": "Fetch queue items by batch token and delete a single queue item by ID.",
-        },
+        {"name": "Gallery", "description": "List and download screenshots"},
     ],
 }
 
