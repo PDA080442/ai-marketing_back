@@ -129,3 +129,149 @@ class KeyElement(models.Model):
     confidence = models.DecimalField(
         max_digits=4, decimal_places=3, null=True, blank=True
     )
+
+
+class ProblemSeverity(models.TextChoices):
+    CRITICAL = "critical", "Critical"
+    HIGH = "high", "High"
+    MEDIUM = "medium", "Medium"
+    LOW = "low", "Low"
+    INFO = "info", "Info"
+
+
+class RecommendationPriority(models.TextChoices):
+    CRITICAL = "critical", "Critical"
+    HIGH = "high", "High"
+    MEDIUM = "medium", "Medium"
+    LOW = "low", "Low"
+    INFO = "info", "Info"
+
+
+# --- НОВОЕ: кусочки текста для панели ---
+class PageTextChunk(models.Model):
+    snapshot = models.ForeignKey(
+        "crawl.PageSnapshot",
+        on_delete=models.CASCADE,
+        related_name="text_chunks",
+        db_index=True,
+    )
+    token = models.CharField(max_length=64, db_index=True, blank=True, default="")
+    index = models.PositiveIntegerField(db_index=True)  # порядок куска
+    content = models.TextField()
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [("snapshot", "index")]
+        indexes = [
+            models.Index(fields=["token", "snapshot"]),
+            models.Index(fields=["snapshot", "index"]),
+        ]
+
+    def __str__(self):
+        return f"TextChunk[{self.snapshot_id}#{self.index}]"
+
+
+# --- НОВОЕ: проблемы страницы ---
+class Problem(models.Model):
+    snapshot = models.ForeignKey(
+        "crawl.PageSnapshot",
+        on_delete=models.CASCADE,
+        related_name="problems",
+        db_index=True,
+    )
+    token = models.CharField(max_length=64, db_index=True, blank=True, default="")
+
+    # фронт ждёт string id — используем uuid-подобную строку или slug
+    ext_id = models.CharField(
+        max_length=64, db_index=True, help_text="Внешний идентификатор для фронта"
+    )
+
+    title = models.CharField(max_length=512)
+    details = models.TextField()
+    severity = models.CharField(max_length=16, choices=ProblemSeverity.choices)
+    category = models.CharField(
+        max_length=64
+    )  # SEO | Performance | Accessibility | ...
+    selector = models.CharField(max_length=512, blank=True, default="")
+    occurrences = models.PositiveIntegerField(default=1)
+
+    # привязка к тексту — просто фрагмент (как на фронте)
+    excerpt = models.TextField(blank=True, default="")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["token", "snapshot"]),
+            models.Index(fields=["snapshot"]),
+            models.Index(fields=["severity"]),
+            models.Index(fields=["category"]),
+        ]
+
+    def __str__(self):
+        return f"Problem[{self.ext_id}] {self.title[:40]}"
+
+
+# --- НОВОЕ: интегральная оценка проблем (score) ---
+class ProblemScore(models.Model):
+    snapshot = models.OneToOneField(
+        "crawl.PageSnapshot",
+        on_delete=models.CASCADE,
+        related_name="problem_score",
+        db_index=True,
+    )
+    token = models.CharField(max_length=64, db_index=True, blank=True, default="")
+    score = models.PositiveIntegerField(default=0)  # 0..100
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["token", "snapshot"]),
+        ]
+
+    def __str__(self):
+        return f"ProblemScore[{self.snapshot_id}]={self.score}"
+
+
+# --- НОВОЕ: рекомендации страницы ---
+class Recommendation(models.Model):
+    snapshot = models.ForeignKey(
+        "crawl.PageSnapshot",
+        on_delete=models.CASCADE,
+        related_name="recommendations",
+        db_index=True,
+    )
+    token = models.CharField(max_length=64, db_index=True, blank=True, default="")
+
+    ext_id = models.CharField(
+        max_length=64, db_index=True, help_text="Внешний идентификатор для фронта"
+    )
+
+    title = models.CharField(max_length=512)
+    details = models.TextField()
+    category = models.CharField(max_length=64)  # SEO | Performance | ...
+    priority = models.CharField(max_length=16, choices=RecommendationPriority.choices)
+
+    impact = models.FloatField(null=True, blank=True)  # 0..1
+    effort = models.CharField(
+        max_length=16,
+        blank=True,
+        default="",
+        help_text="low|medium|high (опционально)",
+    )
+    excerpt = models.TextField(blank=True, default="")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["token", "snapshot"]),
+            models.Index(fields=["snapshot"]),
+            models.Index(fields=["priority"]),
+            models.Index(fields=["category"]),
+        ]
+
+    def __str__(self):
+        return f"Recommendation[{self.ext_id}] {self.title[:40]}"
