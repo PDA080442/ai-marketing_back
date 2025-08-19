@@ -1,0 +1,13 @@
+services:
+  django:
+    networks:
+      - default
+      - djangonetwork # твоя внутренняя
+  worker:
+    networks:
+      - default
+      - djangonetwork
+
+networks:
+  djangonetwork:
+    driver: bridge

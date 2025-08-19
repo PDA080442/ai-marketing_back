@@ -14,17 +14,24 @@ import os
 from pathlib import Path
 from datetime import timedelta
 from typing import List
+import environ
 
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+MEDIA_ROOT = (BASE_DIR / "media")
+MEDIA_URL = "/media/"
+
+# Куда класть скриншоты Playwright (используется в render.py)
+SCREENSHOTS_DIR = MEDIA_ROOT / "screenshots"
 
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = "django-insecure-hfqw-)iycyc+$n**sps27^@vnx5d)^ca+8m3z37*h5qhp#cc$#"
+env = environ.Env()
+SECRET_KEY = env("SECRET_KEY")
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
@@ -46,6 +53,7 @@ DJANGO_APPS = [
 
 DRF_APPS = [
     "rest_framework",
+    "drf_spectacular",
 ]
 
 THIRD_PARTY_APPS = [
@@ -63,9 +71,32 @@ INSTALLED_APPS = DJANGO_APPS + DRF_APPS + THIRD_PARTY_APPS + PROJECT_APPS
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "AI Marketing Content Crawler API",
+    "DESCRIPTION": (
+        "API for submitting page URLs, enqueueing crawl jobs, and returning queue status/results. "
+        "Implements Playwright-based crawling (PoC) and Celery task processing."
+    ),
+    "VERSION": "0.1.0",
+    "SERVE_INCLUDE_SCHEMA": False,  # отдаёт схему на отдельном роуте
+    "SCHEMA_PATH_PREFIX": r"/",  # корень
+    # Документирует тэги (descriptions in English as requested)
+    "TAGS": [
+        {"name": "Input", "description": "Submit URLs and enqueue crawl jobs"},
+        {"name": "Queue", "description": "Queue operations"},
+        {
+            "name": "Panel",
+            "description": "Metadata, DOM, and text from latest snapshot",
+        },
+        {"name": "Gallery", "description": "List and download screenshots"},
+    ],
 }
 
 MIDDLEWARE = [
+    "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -174,3 +205,14 @@ CORS_ALLOW_HEADERS = (
     "x-csrftoken",
     "x-requested-with",
 )
+
+# Celery / Redis
+CELERY_BROKER_URL = env("CELERY_BROKER_URL", default="redis://redis:6379/0")
+CELERY_RESULT_BACKEND = env("CELERY_RESULT_BACKEND", default="redis://redis:6379/1")
+CELERY_TASK_ALWAYS_EAGER = env.bool(
+    "CELERY_TASK_ALWAYS_EAGER", default=False
+)  # для локального sync-режима, если нужно
+CELERY_TASK_TIME_LIMIT = env.int(
+    "CELERY_TASK_TIME_LIMIT", default=600
+)  # hard limit на задачу (сек)
+CELERY_TASK_SOFT_TIME_LIMIT = env.int("CELERY_TASK_SOFT_TIME_LIMIT", default=540)
