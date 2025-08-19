@@ -1,4 +1,3 @@
-# crawl/api/panel_urls.py
 from django.urls import path
 from .panel_views import MetadataView, DomView, TextView
 

@@ -1,8 +1,11 @@
-# crawl/api/gallery_urls.py
 from django.urls import path
 from .gallery_views import ScreenshotListView, ScreenshotDownloadView
 
 urlpatterns = [
     path("screenshot/", ScreenshotListView.as_view(), name="gallery-screenshot-list"),
-    path("screenshot/<pk>/download/", ScreenshotDownloadView.as_view(), name="gallery-screenshot-download"),
+    path(
+        "screenshot/<pk>/download/",
+        ScreenshotDownloadView.as_view(),
+        name="gallery-screenshot-download",
+    ),
 ]
