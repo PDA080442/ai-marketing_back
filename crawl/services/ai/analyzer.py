@@ -1,9 +1,13 @@
 # crawl/services/ai/analyzer.py
 from __future__ import annotations
-import json, hashlib
+
+import hashlib
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple
+
 from django.db import transaction
+
 from crawl.models import (
     PageSnapshot,
     Problem,
@@ -14,6 +18,11 @@ from crawl.models import (
 from .prompts import build_header_message, build_chunk_message, CATEGORIES
 from crawl.services.text.chunk_store import ensure_chunks_for_snapshot
 from crawl.services.ai.mistral_client import chat_json
+from .heuristics import basic_problems
+
+log = logging.getLogger(__name__)
+
+# ---------------------------- utils ----------------------------
 
 
 def _slug16(seed: str) -> str:
@@ -26,7 +35,8 @@ class Accumulator:
     recos: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     scores: List[float] = field(default_factory=list)
 
-    def add_items(self, payload: Dict[str, Any]):
+    def add_items(self, payload: Dict[str, Any]) -> None:
+        # problems
         for p in payload.get("problems") or []:
             key = (p.get("title", "") + "|" + p.get("category", "")).lower().strip()
             cur = self.problems.get(key)
@@ -39,6 +49,7 @@ class Accumulator:
                 ):
                     self.problems[key] = p
 
+        # recommendations (оставим сбор — фронту сейчас не критично)
         for r in payload.get("recommendations") or []:
             key = (r.get("title", "") + "|" + r.get("category", "")).lower().strip()
             cur = self.recos.get(key)
@@ -46,7 +57,7 @@ class Accumulator:
                 self.recos[key] = r
             else:
 
-                def ratio(x):
+                def ratio(x: Dict[str, Any]) -> float:
                     try:
                         imp = float(x.get("impact") or 0)
                         eff = float(x.get("effort") or 0.001)
@@ -57,6 +68,7 @@ class Accumulator:
                 if ratio(r) > ratio(cur):
                     self.recos[key] = r
 
+        # score
         sc = payload.get("score", {}).get("score")
         if isinstance(sc, (int, float)):
             self.scores.append(float(sc))
@@ -92,7 +104,59 @@ def _all_chunks(snapshot: PageSnapshot) -> List[Tuple[int, str]]:
 
 
 def _call_model(messages: List[dict]) -> Dict[str, Any]:
-    return chat_json(messages)
+    """
+    Безопасный вызов LLM: любые ошибки -> дефолтный пустой payload.
+    """
+    try:
+        return chat_json(
+            messages
+        )  # ожидаем dict с keys: problems, recommendations, score
+    except Exception as e:
+        # сюда попадаем и при 429, и при плохом JSON
+        log.warning("LLM error in _call_model: %s. Falling back to empty payload.", e)
+        return {"problems": [], "recommendations": [], "score": {"score": 60.0}}
+
+
+def _apply_heuristics(
+    ctx: Dict[str, Any], chunks_texts: List[str]
+) -> List[Dict[str, Any]]:
+    """
+    Фоллбек, когда LLM вернул пусто/упал: отдаём базовые проблемы.
+    """
+    full_text = "\n".join(chunks_texts).strip()
+    try:
+        probs = basic_problems(
+            ctx, [full_text]
+        )  # совместимо с сигнатурой basic_problems(ctx, chunks_texts)
+    except TypeError:
+        # если реализация basic_problems(ctx, text)
+        try:
+            probs = basic_problems(ctx, full_text)  # type: ignore[arg-type]
+        except Exception:
+            probs = []
+    except Exception:
+        probs = []
+
+    normed: List[Dict[str, Any]] = []
+    for p in probs or []:
+        normed.append(
+            {
+                "id": (
+                    p.get("id") or _slug16(p.get("title", "") + p.get("category", ""))
+                )[:64],
+                "title": (p.get("title") or "")[:512],
+                "details": p.get("details") or "",
+                "category": p.get("category") or "CRO",
+                "severity": p.get("severity") or "medium",
+                "selector": p.get("selector") or "",
+                "occurrences": int(p.get("occurrences") or 1),
+                "excerpt": (p.get("excerpt") or "")[:500],
+            }
+        )
+    return normed
+
+
+# ---------------------------- write ----------------------------
 
 
 @transaction.atomic
@@ -146,24 +210,64 @@ def _write_results(snapshot: PageSnapshot, payload: Dict[str, Any]) -> None:
         )
 
 
+# ---------------------------- main ----------------------------
+
+
 def analyze_snapshot_full(
     snapshot_id: int, categories: List[str] | None = None
 ) -> Dict[str, Any]:
+    """
+    Полный анализ снапшота:
+      - гарантируем чанки;
+      - MAP по чанкам → REDUCE;
+      - безопасный вызов LLM;
+      - фоллбек-эвристики, если пусто;
+      - запись результатов.
+    """
     snap = PageSnapshot.objects.select_related("job__scan").get(id=snapshot_id)
+
+    # токен из Scan; фронт может слать с дефисами, мы пишем без
+    scan = getattr(snap.job, "scan", None)
+    token = str(getattr(scan, "token", "") or "")
+
+    # Чанки
+    num = ensure_chunks_for_snapshot(
+        snap, max_tokens=1200, min_tokens=300, overlap_sentences=1
+    )
+    if num == 0:
+        PageTextChunk.objects.update_or_create(
+            snapshot=snap,
+            index=0,
+            defaults={"content": (snap.text or "").strip()},
+        )
 
     ctx = _collect_site_ctx(snap)
     messages = build_header_message(ctx, categories=categories or CATEGORIES)
 
     acc = Accumulator()
-    for i, text in _all_chunks(snap):
+    chunks = _all_chunks(snap)
+    log.warning("[ANALYZE] snapshot=%s chunks=%d", snap.id, len(chunks))
+
+    # MAP → REDUCE
+    for i, text in chunks:
         msgs = messages + [build_chunk_message(i, text)]
-        payload = _call_model(msgs) or {
-            "problems": [],
-            "recommendations": [],
-            "score": {"score": 60.0},
-        }
+        payload = _call_model(msgs)  # всегда dict, даже при ошибках LLM
         acc.add_items(payload)
 
     final_payload = acc.build()
     _write_results(snap, payload=final_payload)
+
+    # Если проблем нет — добавим эвристики (например, при 429)
+    if not final_payload.get("problems"):
+        heur = _apply_heuristics(ctx, [t for _, t in chunks])
+        if heur:
+            final_payload["problems"] = heur
+
+    _write_results(snap, token=token, payload=final_payload)
+    log.warning(
+        "[WRITE] snapshot=%s problems=%d score=%s",
+        snap.id,
+        len(final_payload.get("problems") or []),
+        final_payload.get("score", {}).get("score"),
+    )
     return final_payload
