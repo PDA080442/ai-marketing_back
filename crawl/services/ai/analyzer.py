@@ -99,7 +99,7 @@ def _call_model(messages: List[dict]) -> Dict[str, Any]:
 def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) -> None:
     token_norm = (token or "").replace("-", "")
 
-    # Проблемы
+    # Problems
     for p in payload.get("problems") or []:
         ext_id = (p.get("id") or _slug16(p.get("title", "") + p.get("category", "")))[
             :64
@@ -139,15 +139,12 @@ def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) 
             },
         )
 
-    # Score — учитываем уникальность snapshot_id: lookup по snapshot, token только в defaults
+    # Score: одна запись на snapshot, токен кладём в defaults
     val = payload.get("score", {}).get("score")
     if isinstance(val, (int, float)):
         ProblemScore.objects.update_or_create(
             snapshot=snapshot,
-            defaults={
-                "token": token_norm,
-                "score": int(val),
-            },
+            defaults={"token": token_norm, "score": int(val)},
         )
 
 
