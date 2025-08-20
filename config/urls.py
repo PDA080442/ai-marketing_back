@@ -44,7 +44,7 @@ urlpatterns = [
     path("gallery/", include("crawl.api.gallery_urls")),
     # Crawl (как и было)
     path("", include("crawl.urls")),
-    path("api/", include("crawl.api.urls")),
+    path("", include("crawl.api.urls")),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
 if settings.DEBUG:

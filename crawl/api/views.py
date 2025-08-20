@@ -62,7 +62,7 @@ class ProblemListView(ListAPIView):
     serializer_class = ProblemSerializer
 
     def get_queryset(self):
-        token = self.request.query_params.get("token")
+        token = (self.request.query_params.get("token") or "").replace("-", "")
         if not token:
             return Problem.objects.none()
         return Problem.objects.filter(token=token)
@@ -84,7 +84,7 @@ class ProblemScoreView(APIView):
         responses={200: ProblemScoreSerializer},
     )
     def get(self, request):
-        token = request.query_params.get("token")
+        token = (request.query_params.get("token") or "").replace("-", "")
         if not token:
             return Response({"detail": "token required"}, status=400)
         score = ProblemScore.objects.filter(token=token).last()
@@ -115,4 +115,5 @@ class RecommendationListView(ListAPIView):
         token = self.request.query_params.get("token")
         if not token:
             return Recommendation.objects.none()
-        return Recommendation.objects.filter(token=token)
+        normalized = token.replace("-", "")
+        return Recommendation.objects.filter(token=normalized)

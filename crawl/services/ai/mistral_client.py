@@ -1,3 +1,4 @@
+# crawl/services/ai/mistral_client.py
 import os
 import requests
 import json
@@ -15,7 +16,10 @@ class MistralClient:
         if not self.api_key:
             raise ValueError("OPENROUTER_API_KEY is not set")
 
-    def chat(self, messages: List[Dict[str, Any]]):
+    def chat(self, messages: List[Dict[str, Any]]) -> str:
+        """
+        Делает запрос к OpenRouter Chat Completions и возвращает контент строки.
+        """
         url = f"{self.BASE_URL}/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -26,74 +30,82 @@ class MistralClient:
             "messages": messages,
         }
 
-        resp = requests.post(url, headers=headers, json=payload)
+        resp = requests.post(url, headers=headers, json=payload, timeout=60)
         if resp.status_code != 200:
-            raise RuntimeError(f"API error: {resp.text}")
+            raise RuntimeError(f"API error {resp.status_code}: {resp.text}")
 
         data = resp.json()
-        # Возвращаем строку контента — chat_json её распарсит
         return data["choices"][0]["message"]["content"]
 
 
 def chat_json(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
-    Вызывает MistralClient.chat(messages) и гарантирует:
-      - возврат dict
-      - наличие ключей problems[], recommendations[], score{score: number}
-    Бросает ValueError при нарушении контракта.
+    Вызывает MistralClient.chat(messages) и приводит результат к dict.
+    Гарантирует наличие problems[], recommendations[], score{"score": number}.
     """
     client = MistralClient()
-    resp = client.chat(messages)  # строка JSON от OpenRouter
+    resp = client.chat(messages)  # строка JSON от LLM
 
-    # Нормализация ответа → dict
+    # нормализация
     if isinstance(resp, str):
         text = resp.strip()
         if not text:
             raise ValueError("Empty response from Mistral")
-        data = json.loads(text)
+
+        # убираем возможные markdown-ограды ```json ... ```
+        if text.startswith("```"):
+            text = text.replace("```json", "```").replace("```JSON", "```")
+            text = text.replace("```", "").strip()
+
+        print("RAW LLM RESPONSE >>>", text[:500])
+
+        try:
+            data = json.loads(text)
+        except Exception:
+            # fallback: вырезаем первый {...}
+            start, end = text.find("{"), text.rfind("}")
+            if start != -1 and end != -1 and end > start:
+                try:
+                    data = json.loads(text[start : end + 1])
+                except Exception:
+                    data = {
+                        "problems": [],
+                        "recommendations": [],
+                        "score": {"score": 60.0},
+                    }
+            else:
+                data = {"problems": [], "recommendations": [], "score": {"score": 60.0}}
+
     elif isinstance(resp, dict):
         data = resp
-    elif hasattr(resp, "content") and isinstance(resp.content, str):
-        text = resp.content.strip()
-        if not text:
-            raise ValueError("Empty response content from Mistral")
-        data = json.loads(text)
     else:
         raise ValueError(f"Unsupported response type: {type(resp)}")
 
-    # Базовая проверка наличия ключей
+    # проверка обязательных ключей
     for k in REQUIRED_TOP_KEYS:
         if k not in data:
             raise ValueError(f"Missing top-level key: {k}")
 
+    # нормализация проблем/рекомендаций
     if not isinstance(data["problems"], list):
-        raise ValueError("`problems` must be a list")
+        data["problems"] = []
     if not isinstance(data["recommendations"], list):
-        raise ValueError("`recommendations` must be a list")
+        data["recommendations"] = []
 
-    # Нормализация score до объекта вида {"score": <number>}
-    # Нормализация score до объекта вида {"score": <number>}
-    sc_field = data.get("score", None)
-
-    if isinstance(sc_field, (int, float, str)):
-        # было "score": 60 или "score": "60"
+    # нормализация score
+    sc = data.get("score")
+    if isinstance(sc, (int, float, str)):
         try:
-            data["score"] = {"score": float(sc_field)}
+            data["score"] = {"score": float(sc)}
         except Exception:
-            raise ValueError("`score` must be numeric or an object with key `score`")
-
-    elif isinstance(sc_field, dict):
-        # допустим {"score": 60} или {"score": "60"} или {}
-        inner = sc_field.get("score")
-        if inner is None:
-            # fallback: дефолтный скор, если модель не вернула
             data["score"] = {"score": 60.0}
-        else:
-            try:
-                data["score"]["score"] = float(inner)
-            except Exception:
-                raise ValueError("`score.score` must be numeric")
-
+    elif isinstance(sc, dict):
+        inner = sc.get("score")
+        try:
+            data["score"] = {"score": float(inner)}
+        except Exception:
+            data["score"] = {"score": 60.0}
     else:
-        # если вообще что-то непонятное
         data["score"] = {"score": 60.0}
+
+    return data

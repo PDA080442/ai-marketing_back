@@ -30,7 +30,8 @@ class SiteContext(TypedDict):
 
 SYSTEM_PROMPT = (
     "You are a senior CRO specialist. Analyze webpages and output STRICT JSON only. "
-    "When pointing to text evidence, always include the exact chunk index and character range."
+    "When pointing to text evidence, always include the exact chunk index and character range. "
+    "Return ONLY raw JSON. No code fences, no markdown, no explanations."
 )
 
 RECOMMENDATION_ITEM_SCHEMA = {
@@ -62,7 +63,7 @@ def _schema_block() -> str:
         "{\n"
         '  "problems": [ PROBLEM_ITEM, ... ],\n'
         '  "recommendations": [ RECOMMENDATION_ITEM, ... ],\n'
-        '  "score": { "value": number 0..100 }\n'
+        '  "score": { "score": number 0..100 }\n'
         "}\n\n"
         f"PROBLEM_ITEM: {PROBLEM_ITEM_SCHEMA}\n"
         f"RECOMMENDATION_ITEM: {RECOMMENDATION_ITEM_SCHEMA}\n"
