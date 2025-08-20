@@ -15,6 +15,7 @@ from .mistral_client import MistralClient
 from .prompts import build_header_message, build_chunk_message, CATEGORIES
 from crawl.services.text.chunk_store import ensure_chunks_for_snapshot
 from crawl.models import PageTextChunk
+from crawl.services.ai.mistral_client import chat_json
 
 
 def analyze_snapshot_full(snapshot_id: int) -> None:
@@ -121,13 +122,8 @@ def _all_chunks(snapshot: PageSnapshot) -> List[Tuple[int, str]]:
 
 
 def _call_model(messages: List[dict]) -> Dict[str, Any]:
-    client = MistralClient()
-    resp = client.chat(messages=messages)
-    if isinstance(resp, str):
-        content = resp
-    else:
-        content = resp.get("choices", [{}])[0].get("message", {}).get("content", "{}")
-    return _parse_json(content)
+    # chat_json сам возвращает dict с keys: problems, recommendations, score
+    return chat_json(messages)
 
 
 @transaction.atomic
@@ -191,7 +187,7 @@ def analyze_snapshot_full(
     # MAP: каждый чанк — отдельный вызов, без усечений
     for i, text in _all_chunks(snap):
         msgs = messages + [build_chunk_message(i, text)]
-        payload = _call_model(msgs)
+        payload = _call_model(msgs) or {"problems": [], "recommendations": [], "score": {"score": 60.0}}
         acc.add_items(payload)
 
     # REDUCE: агрегируем и пишем
