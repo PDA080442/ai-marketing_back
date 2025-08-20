@@ -142,10 +142,12 @@ def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) 
                 "details": p.get("details") or "",
                 "category": p.get("category") or "CRO",
                 "severity": p.get("severity") or "medium",
+                "selector": p.get("selector") or "",
+                "occurrences": int(p.get("occurrences") or 1),
                 "excerpt": (p.get("excerpt") or "")[:500],
-                # evidence сохраняй у себя при необходимости (отдельное поле/JSONField)
             },
         )
+
     # Рекомендации
     for r in payload.get("recommendations") or []:
         ext_id = (r.get("id") or _slug16(r.get("title", "") + r.get("category", "")))[
@@ -160,16 +162,19 @@ def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) 
                 "details": r.get("details") or "",
                 "category": r.get("category") or "CRO",
                 "priority": r.get("priority") or "medium",
-                "impact": r.get("impact"),
-                "effort": r.get("effort"),
+                "impact": float(r.get("impact") or 0.0),
+                "effort": str(r.get("effort") or ""),  # CharField
                 "excerpt": (r.get("excerpt") or "")[:500],
             },
         )
+
     # Score
     val = payload.get("score", {}).get("score")
     if isinstance(val, (int, float)):
         ProblemScore.objects.update_or_create(
-            snapshot=snapshot, token=token, defaults={"score": float(val)}
+            snapshot=snapshot,
+            token=token,
+            defaults={"score": int(val)},
         )
 
 
@@ -187,7 +192,11 @@ def analyze_snapshot_full(
     # MAP: каждый чанк — отдельный вызов, без усечений
     for i, text in _all_chunks(snap):
         msgs = messages + [build_chunk_message(i, text)]
-        payload = _call_model(msgs) or {"problems": [], "recommendations": [], "score": {"score": 60.0}}
+        payload = _call_model(msgs) or {
+            "problems": [],
+            "recommendations": [],
+            "score": {"score": 60.0},
+        }
         acc.add_items(payload)
 
     # REDUCE: агрегируем и пишем
