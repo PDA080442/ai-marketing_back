@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import time
 from celery import shared_task
+from .services.ai.analyzer import analyze_snapshot_full
+
 from django.db import transaction
 from django.utils import timezone
 
@@ -87,6 +89,15 @@ def process_crawl_job(self, job_id: int) -> dict:
             f"[task] snapshot[{job_id}] {'CREATED' if created else 'UPDATED'} id={obj.id}"
         )
 
+        # === Запускаем AI-анализ в фоне ===
+        try:
+            from .tasks import task_analyze_snapshot
+
+            task_analyze_snapshot.delay(obj.id)
+            print(f"[task] launched AI-analysis for snapshot {obj.id}")
+        except Exception as e:
+            print(f"[task] failed to launch AI-analysis: {e}")
+
         # === DONE ===
         with transaction.atomic():
             job.status = CrawlJob.Status.DONE
@@ -114,3 +125,11 @@ def process_crawl_job(self, job_id: int) -> dict:
             job.save(update_fields=["status", "finished_at", "error"])
         print(f"[task] Exception[{job_id}] {e!r}")
         return {"ok": False, "reason": "exception", "detail": str(e)}
+
+
+@shared_task(bind=True, max_retries=1, default_retry_delay=10)
+def task_analyze_snapshot(self, snapshot_id: int):
+    """
+    AI-анализ снапшота → сохранение проблем, рекомендаций, score.
+    """
+    return analyze_snapshot_full(snapshot_id)
