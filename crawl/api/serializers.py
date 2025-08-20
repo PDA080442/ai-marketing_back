@@ -9,7 +9,7 @@ class PageTextChunkSerializer(serializers.ModelSerializer):
 
 
 class ProblemSerializer(serializers.ModelSerializer):
-    id = serializers.CharField(source="ext_id")
+    id = serializers.CharField(source="ext_id", read_only=True)
 
     class Meta:
         model = Problem

@@ -29,9 +29,9 @@ class SiteContext(TypedDict):
 
 
 SYSTEM_PROMPT = (
-    "You are a senior CRO specialist. Analyze webpages and output STRICT JSON only. "
-    "When pointing to text evidence, always include the exact chunk index and character range. "
-    "Return ONLY raw JSON. No code fences, no markdown, no explanations."
+    "Ты эксперт по аудиту сайтов (SEO, CRO, UX, Accessibility, Performance).\n"
+    "Всегда возвращай СТРОГО JSON без markdown, без комментариев.\n"
+    "Структура ЖЁСТКО фиксирована, ничего лишнего.\n"
 )
 
 RECOMMENDATION_ITEM_SCHEMA = {
@@ -59,15 +59,15 @@ PROBLEM_ITEM_SCHEMA = {
 
 def _schema_block() -> str:
     return (
-        "Output MUST be a JSON object with EXACTLY these keys:\n"
+        "Формат ответа (СТРОГО JSON):\n"
         "{\n"
         '  "problems": [ PROBLEM_ITEM, ... ],\n'
         '  "recommendations": [ RECOMMENDATION_ITEM, ... ],\n'
         '  "score": { "score": number 0..100 }\n'
         "}\n\n"
-        f"PROBLEM_ITEM: {PROBLEM_ITEM_SCHEMA}\n"
-        f"RECOMMENDATION_ITEM: {RECOMMENDATION_ITEM_SCHEMA}\n"
-        "No extra keys. No markdown. No explanations."
+        f"PROBLEM_ITEM = {PROBLEM_ITEM_SCHEMA}\n"
+        f"RECOMMENDATION_ITEM = {RECOMMENDATION_ITEM_SCHEMA}\n\n"
+        "⚠️ Запрещено возвращать текст вне JSON. Только JSON-объект."
     )
 
 

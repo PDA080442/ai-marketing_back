@@ -86,11 +86,9 @@ class ProblemScoreView(APIView):
     def get(self, request):
         token = (request.query_params.get("token") or "").replace("-", "")
         if not token:
-            return Response({"detail": "token required"}, status=400)
-        score = ProblemScore.objects.filter(token=token).last()
-        if not score:
             return Response({"score": 0})
-        return Response(ProblemScoreSerializer(score).data)
+        obj = ProblemScore.objects.filter(token=token).order_by("-created_at").first()
+        return Response({"score": int(obj.score) if obj else 0})
 
 
 # --- RECOMMENDATIONS ---
