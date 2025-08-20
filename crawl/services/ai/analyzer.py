@@ -13,6 +13,29 @@ from crawl.models import (
 )
 from .mistral_client import MistralClient
 from .prompts import build_header_message, build_chunk_message, CATEGORIES
+from crawl.services.text.chunk_store import ensure_chunks_for_snapshot
+from crawl.models import PageTextChunk
+
+
+def analyze_snapshot_full(snapshot_id: int) -> None:
+    ...
+    snapshot = PageSnapshot.objects.get(pk=snapshot_id)
+
+    # 1) гарантируем чанки
+    num = ensure_chunks_for_snapshot(
+        snapshot,
+        max_tokens=1200,  # подбирается под модель/порог
+        min_tokens=300,
+        overlap_sentences=1,  # 0..2 — в зависимости от разрыва тем
+    )
+    if num == 0:
+        # запасной 1-чанк из всего текста
+        PageTextChunk.objects.update_or_create(
+            snapshot=snapshot, index=0, defaults={"text": (snapshot.text or "").strip()}
+        )
+
+    # 2) дальше — обычная MAP → REDUCE логика по PageTextChunk
+    chunks = PageTextChunk.objects.filter(snapshot=snapshot).order_by("index")
 
 
 def _slug16(seed: str) -> str:
@@ -103,7 +126,7 @@ def _call_model(messages: List[dict]) -> Dict[str, Any]:
     if isinstance(resp, str):
         content = resp
     else:
-        content = resp.get('choices',[{}])[0].get('message',{}).get('content','{}')
+        content = resp.get("choices", [{}])[0].get("message", {}).get("content", "{}")
     return _parse_json(content)
 
 
