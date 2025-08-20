@@ -1,0 +1,777 @@
+openapi: 3.0.3
+info:
+  title: AI Marketing Content Crawler API
+  version: 0.1.0
+  description: API for submitting page URLs, enqueueing crawl jobs, and returning
+    queue status/results. Implements Playwright-based crawling (PoC) and Celery task
+    processing.
+paths:
+  /api/panel/text/:
+    get:
+      operationId: api_panel_text_retrieve
+      summary: Get extracted page text chunks
+      parameters:
+      - in: query
+        name: token
+        schema:
+          type: string
+        description: Result token (without dashes)
+        required: true
+      tags:
+      - Panel
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PanelTextOut'
+          description: ''
+  /api/problems/list/:
+    get:
+      operationId: api_problems_list_list
+      summary: List problems for a token
+      parameters:
+      - in: query
+        name: token
+        schema:
+          type: string
+        description: Result token (without dashes)
+        required: true
+      tags:
+      - Problems
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Problem'
+          description: ''
+  /api/problems/score/:
+    get:
+      operationId: api_problems_score_retrieve
+      summary: Get overall Score for a token
+      parameters:
+      - in: query
+        name: token
+        schema:
+          type: string
+        description: Result token (without dashes)
+        required: true
+      tags:
+      - Problems
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemScore'
+          description: ''
+  /api/recommendations/list/:
+    get:
+      operationId: api_recommendations_list_list
+      summary: List recommendations for a token
+      parameters:
+      - in: query
+        name: token
+        schema:
+          type: string
+        description: Result token (without dashes)
+        required: true
+      tags:
+      - Recommendations
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Recommendation'
+          description: ''
+  /gallery/screenshot/:
+    get:
+      operationId: gallery_screenshot_list
+      description: Возвращает список доступных скриншотов с метаданными
+      summary: List page screenshots
+      tags:
+      - Gallery
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ScreenshotItemSer'
+          description: ''
+  /gallery/screenshot/{id}/download/:
+    get:
+      operationId: gallery_screenshot_download_retrieve
+      description: Возвращает ссылку на файл скриншота и рекомендуемое имя
+      summary: Download screenshot by ID
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      - in: path
+        name: pk
+        schema:
+          type: integer
+        description: ID PageSnapshot
+        required: true
+      tags:
+      - Gallery
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScreenshotDownloadSer'
+          description: ''
+  /input/urls/:
+    post:
+      operationId: input_urls_create
+      description: Accepts an array of URLs, validates & normalizes them, creates
+        crawl jobs with status 'queued', enqueues background processing via Celery,
+        and returns a batch token along with created/invalid lists.
+      summary: Submit URLs and enqueue crawl jobs
+      tags:
+      - Input
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InputUrls'
+            examples:
+              RequestExample:
+                value:
+                  url:
+                  - example.com
+                  - https://тест.рф/path привет
+                  - http://
+                  - javascript:alert(1)
+                summary: Request example
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/InputUrls'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/InputUrls'
+        required: true
+      security:
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateJobsResponse'
+              examples:
+                ResponseExample(201):
+                  value:
+                    token: a3c1c5a7-5f0c-4f5c-9d7e-7f1e1b1fd3a4
+                    created:
+                    - id: 12
+                      url: https://example.com/
+                      status: queued
+                    - id: 13
+                      url: https://xn--e1aybc.xn--p1ai/path%20привет
+                      status: queued
+                    invalid:
+                    - original: http://
+                      reason: empty_host
+                    - original: javascript:alert(1)
+                      reason: disallowed_scheme
+                  summary: Response example (201)
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /panel/dom/:
+    get:
+      operationId: panel_dom_retrieve
+      description: Возвращает DOM-дерево из последнего снимка (облегчённая структура).
+      summary: Get DOM tree
+      tags:
+      - Panel
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DomNodeSer'
+          description: ''
+  /panel/metadata/:
+    get:
+      operationId: panel_metadata_list
+      description: Возвращает список метаданных из последнего снимка (ps.meta + добор
+        из <head>).
+      summary: Get page metadata
+      tags:
+      - Panel
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MetaItemSer'
+          description: ''
+  /panel/text/:
+    get:
+      operationId: panel_text_retrieve
+      description: Возвращает очищённый и разрезанный на читаемые фрагменты текст.
+      summary: Get extracted page text
+      tags:
+      - Panel
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageTextSer'
+          description: ''
+  /queue/link:
+    get:
+      operationId: queue_link_retrieve
+      description: Returns the list of queue items for the given batch token. Maps
+        DB statuses (queued/running/done/error) to UI statuses (queued/processing/done).
+        Supports both `/queue/link?token=<uuid>` and `/queue/link/?token=<uuid>`.
+      summary: List queue items by batch token
+      parameters:
+      - in: query
+        name: token
+        schema:
+          type: string
+          format: uuid
+        description: Batch token returned from POST /input/urls/
+        required: true
+      tags:
+      - Queue
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueListResponse'
+              examples:
+                QueueListExample:
+                  value:
+                    items:
+                    - id: 12
+                      url: https://example.com/
+                      progress:
+                        status: queued
+                    - id: 13
+                      url: https://leetcode.com/
+                      progress:
+                        status: processing
+                    - id: 14
+                      url: https://apps.skillfactory.ru/
+                      progress:
+                        status: done
+                  summary: Queue list example
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /queue/link/:
+    get:
+      operationId: queue_link_retrieve_2
+      description: Returns the list of queue items for the given batch token. Maps
+        DB statuses (queued/running/done/error) to UI statuses (queued/processing/done).
+        Supports both `/queue/link?token=<uuid>` and `/queue/link/?token=<uuid>`.
+      summary: List queue items by batch token
+      parameters:
+      - in: query
+        name: token
+        schema:
+          type: string
+          format: uuid
+        description: Batch token returned from POST /input/urls/
+        required: true
+      tags:
+      - Queue
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueListResponse'
+              examples:
+                QueueListExample:
+                  value:
+                    items:
+                    - id: 12
+                      url: https://example.com/
+                      progress:
+                        status: queued
+                    - id: 13
+                      url: https://leetcode.com/
+                      progress:
+                        status: processing
+                    - id: 14
+                      url: https://apps.skillfactory.ru/
+                      progress:
+                        status: done
+                  summary: Queue list example
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /queue/link/{job_id}:
+    delete:
+      operationId: queue_link_destroy
+      description: Deletes a single queue item within the batch identified by `token`.
+        Best-effort Celery revoke is attempted when the job is still queued/processing.
+      summary: Delete a single queue item by ID
+      parameters:
+      - in: path
+        name: job_id
+        schema:
+          type: integer
+        required: true
+      - in: query
+        name: token
+        schema:
+          type: string
+          format: uuid
+        description: Batch token returned from POST /input/urls/
+        required: true
+      tags:
+      - Queue
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+              examples:
+                DeleteResponseExample:
+                  value:
+                    deleted: true
+                    id: 13
+                  summary: Delete response example
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /queue/link/{job_id}/:
+    delete:
+      operationId: queue_link_destroy_2
+      description: Deletes a single queue item within the batch identified by `token`.
+        Best-effort Celery revoke is attempted when the job is still queued/processing.
+      summary: Delete a single queue item by ID
+      parameters:
+      - in: path
+        name: job_id
+        schema:
+          type: integer
+        required: true
+      - in: query
+        name: token
+        schema:
+          type: string
+          format: uuid
+        description: Batch token returned from POST /input/urls/
+        required: true
+      tags:
+      - Queue
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+              examples:
+                DeleteResponseExample:
+                  value:
+                    deleted: true
+                    id: 13
+                  summary: Delete response example
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+components:
+  schemas:
+    CreateJobsResponse:
+      type: object
+      properties:
+        token:
+          type: string
+        created:
+          type: array
+          items:
+            $ref: '#/components/schemas/CreatedJob'
+        invalid:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvalidUrl'
+      required:
+      - created
+      - invalid
+      - token
+    CreatedJob:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        url:
+          type: string
+        status:
+          $ref: '#/components/schemas/CreatedJobStatusEnum'
+      required:
+      - id
+      - url
+    CreatedJobStatusEnum:
+      enum:
+      - queued
+      - running
+      - done
+      - error
+      type: string
+      description: |-
+        * `queued` - Queued
+        * `running` - Running
+        * `done` - Done
+        * `error` - Error
+    DomNodeSer:
+      type: object
+      description: Упрощённый узел DOM для превью
+      properties:
+        id:
+          type: string
+        tag:
+          type: string
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+        children:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+      required:
+      - id
+      - tag
+    InputUrls:
+      type: object
+      description: |-
+        Принимает список строковых URL, валидирует и нормализует.
+        В .validated_data добавляет два списка:
+          - valid:   [{ "original": <исходная>, "normalized": <нормализованная> }, ...]
+          - invalid: [{ "original": <исходная>, "reason": <код_причины> }, ...]
+      properties:
+        url:
+          type: array
+          items:
+            type: string
+            nullable: true
+          description: Array of URLs as strings
+      required:
+      - url
+    InvalidUrl:
+      type: object
+      properties:
+        original:
+          type: string
+        reason:
+          type: string
+      required:
+      - original
+      - reason
+    MetaItemSer:
+      type: object
+      description: Плоская пара метаданных для таблицы в UI
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        value:
+          type: string
+      required:
+      - id
+      - name
+      - value
+    PageTextSer:
+      type: object
+      description: Идентификатор снапшота + массив текстовых фрагментов
+      properties:
+        id:
+          type: integer
+        content:
+          type: array
+          items:
+            type: string
+      required:
+      - content
+      - id
+    PanelTextOut:
+      type: object
+      properties:
+        id:
+          type: string
+        content:
+          type: array
+          items:
+            type: string
+      required:
+      - content
+      - id
+    PriorityEnum:
+      enum:
+      - critical
+      - high
+      - medium
+      - low
+      - info
+      type: string
+      description: |-
+        * `critical` - Critical
+        * `high` - High
+        * `medium` - Medium
+        * `low` - Low
+        * `info` - Info
+    Problem:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+          maxLength: 512
+        details:
+          type: string
+        severity:
+          $ref: '#/components/schemas/SeverityEnum'
+        category:
+          type: string
+          maxLength: 64
+        selector:
+          type: string
+          maxLength: 512
+        occurrences:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+        excerpt:
+          type: string
+      required:
+      - category
+      - details
+      - id
+      - severity
+      - title
+    ProblemScore:
+      type: object
+      properties:
+        score:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+    QueueItem:
+      type: object
+      properties:
+        id:
+          type: integer
+        url:
+          type: string
+        progress:
+          $ref: '#/components/schemas/QueueProgress'
+      required:
+      - id
+      - progress
+      - url
+    QueueListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/QueueItem'
+      required:
+      - items
+    QueueProgress:
+      type: object
+      properties:
+        status:
+          $ref: '#/components/schemas/QueueProgressStatusEnum'
+      required:
+      - status
+    QueueProgressStatusEnum:
+      enum:
+      - queued
+      - processing
+      - done
+      type: string
+      description: |-
+        * `queued` - queued
+        * `processing` - processing
+        * `done` - done
+    Recommendation:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+          maxLength: 512
+        details:
+          type: string
+        category:
+          type: string
+          maxLength: 64
+        priority:
+          $ref: '#/components/schemas/PriorityEnum'
+        impact:
+          type: number
+          format: double
+          nullable: true
+        effort:
+          type: string
+          description: low|medium|high (опционально)
+          maxLength: 16
+        excerpt:
+          type: string
+      required:
+      - category
+      - details
+      - id
+      - priority
+      - title
+    ScreenshotDownloadSer:
+      type: object
+      description: Ответ на /gallery/screenshot/{id}/download/
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+        fileName:
+          type: string
+      required:
+      - fileName
+      - id
+      - url
+    ScreenshotItemSer:
+      type: object
+      description: |-
+        НЕ ModelSerializer. Мы сериализуем объект PageSnapshot,
+        но всю логику получения URL, alt, размеров и т.п. держим здесь.
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+        alt:
+          type: string
+        width:
+          type: integer
+        height:
+          type: integer
+        pageTitle:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+      - alt
+      - height
+      - id
+      - url
+      - width
+    SeverityEnum:
+      enum:
+      - critical
+      - high
+      - medium
+      - low
+      - info
+      type: string
+      description: |-
+        * `critical` - Critical
+        * `high` - High
+        * `medium` - Medium
+        * `low` - Low
+        * `info` - Info
+tags:
+- name: Input
+  description: Submit URLs and enqueue crawl jobs
+- name: Queue
+  description: Queue operations
+- name: Panel
+  description: Metadata, DOM, and text from latest snapshot
+- name: Gallery
+  description: List and download screenshots

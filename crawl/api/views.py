@@ -1,17 +1,40 @@
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.generics import ListAPIView
+from rest_framework import serializers
+
 from crawl.models import PageTextChunk, Problem, ProblemScore, Recommendation
 from .serializers import (
-    PageTextChunkSerializer,
+    PageTextChunkSerializer,  # не используется во вьюхе, но оставляю импорт как было
     ProblemSerializer,
     ProblemScoreSerializer,
     RecommendationSerializer,
 )
+from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
+
+
+# ----- Схемы только для Swagger -----
+class PanelTextOut(serializers.Serializer):
+    id = serializers.CharField()
+    content = serializers.ListField(child=serializers.CharField())
 
 
 # --- PANEL ---
 class PanelTextView(APIView):
+    @extend_schema(
+        tags=["Panel"],
+        summary="Get extracted page text chunks",
+        parameters=[
+            OpenApiParameter(
+                name="token",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description="Result token (without dashes)",
+            )
+        ],
+        responses={200: PanelTextOut},
+    )
     def get(self, request):
         token = request.query_params.get("token")
         if not token:
@@ -21,6 +44,20 @@ class PanelTextView(APIView):
 
 
 # --- PROBLEMS ---
+@extend_schema(
+    tags=["Problems"],
+    summary="List problems for a token",
+    parameters=[
+        OpenApiParameter(
+            name="token",
+            type=OpenApiTypes.STR,
+            location=OpenApiParameter.QUERY,
+            required=True,
+            description="Result token (without dashes)",
+        )
+    ],
+    responses={200: ProblemSerializer(many=True)},
+)
 class ProblemListView(ListAPIView):
     serializer_class = ProblemSerializer
 
@@ -32,6 +69,20 @@ class ProblemListView(ListAPIView):
 
 
 class ProblemScoreView(APIView):
+    @extend_schema(
+        tags=["Problems"],
+        summary="Get overall Score for a token",
+        parameters=[
+            OpenApiParameter(
+                name="token",
+                type=OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                required=True,
+                description="Result token (without dashes)",
+            )
+        ],
+        responses={200: ProblemScoreSerializer},
+    )
     def get(self, request):
         token = request.query_params.get("token")
         if not token:
@@ -43,6 +94,20 @@ class ProblemScoreView(APIView):
 
 
 # --- RECOMMENDATIONS ---
+@extend_schema(
+    tags=["Recommendations"],
+    summary="List recommendations for a token",
+    parameters=[
+        OpenApiParameter(
+            name="token",
+            type=OpenApiTypes.STR,
+            location=OpenApiParameter.QUERY,
+            required=True,
+            description="Result token (without dashes)",
+        )
+    ],
+    responses={200: RecommendationSerializer(many=True)},
+)
 class RecommendationListView(ListAPIView):
     serializer_class = RecommendationSerializer
 
