@@ -96,17 +96,14 @@ def _call_model(messages: List[dict]) -> Dict[str, Any]:
 
 
 @transaction.atomic
-def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) -> None:
-    token_norm = (token or "").replace("-", "")
-
-    # Problems
+def _write_results(snapshot: PageSnapshot, payload: Dict[str, Any]) -> None:
+    # Проблемы
     for p in payload.get("problems") or []:
         ext_id = (p.get("id") or _slug16(p.get("title", "") + p.get("category", "")))[
             :64
         ]
         Problem.objects.update_or_create(
             snapshot=snapshot,
-            token=token_norm,
             ext_id=ext_id,
             defaults={
                 "title": (p.get("title") or "")[:512],
@@ -119,14 +116,13 @@ def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) 
             },
         )
 
-    # Рекомендации (не критично сейчас, но тоже нормализуем)
+    # Рекомендации
     for r in payload.get("recommendations") or []:
         ext_id = (r.get("id") or _slug16(r.get("title", "") + r.get("category", "")))[
             :64
         ]
         Recommendation.objects.update_or_create(
             snapshot=snapshot,
-            token=token_norm,
             ext_id=ext_id,
             defaults={
                 "title": (r.get("title") or "")[:512],
@@ -139,12 +135,14 @@ def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) 
             },
         )
 
-    # Score: одна запись на snapshot, токен кладём в defaults
+    # Score
     val = payload.get("score", {}).get("score")
     if isinstance(val, (int, float)):
         ProblemScore.objects.update_or_create(
             snapshot=snapshot,
-            defaults={"token": token_norm, "score": int(val)},
+            defaults={
+                "score": int(val),
+            },
         )
 
 
@@ -152,10 +150,6 @@ def analyze_snapshot_full(
     snapshot_id: int, categories: List[str] | None = None
 ) -> Dict[str, Any]:
     snap = PageSnapshot.objects.select_related("job__scan").get(id=snapshot_id)
-
-    # берём токен из связанного Scan
-    scan = getattr(snap.job, "scan", None)
-    token = str(getattr(scan, "token", "") or "")
 
     ctx = _collect_site_ctx(snap)
     messages = build_header_message(ctx, categories=categories or CATEGORIES)
@@ -171,5 +165,5 @@ def analyze_snapshot_full(
         acc.add_items(payload)
 
     final_payload = acc.build()
-    _write_results(snap, token=token, payload=final_payload)
+    _write_results(snap, payload=final_payload)
     return final_payload

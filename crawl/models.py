@@ -180,7 +180,9 @@ class Problem(models.Model):
         related_name="problems",
         db_index=True,
     )
-    token = models.CharField(max_length=64, db_index=True, blank=True, default="")
+    token = models.CharField(
+        max_length=64, db_index=True, null=True, blank=True, default=""
+    )
 
     # фронт ждёт string id — используем uuid-подобную строку или slug
     ext_id = models.CharField(
@@ -196,7 +198,6 @@ class Problem(models.Model):
     selector = models.CharField(max_length=512, blank=True, default="")
     occurrences = models.PositiveIntegerField(default=1)
 
-    # привязка к тексту — просто фрагмент (как на фронте)
     excerpt = models.TextField(blank=True, default="")
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -221,7 +222,9 @@ class ProblemScore(models.Model):
         related_name="problem_score",
         db_index=True,
     )
-    token = models.CharField(max_length=64, db_index=True, blank=True, default="")
+    token = models.CharField(
+        max_length=64, db_index=True, null=True, blank=True, default=""
+    )
     score = models.PositiveIntegerField(default=0)  # 0..100
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -243,7 +246,9 @@ class Recommendation(models.Model):
         related_name="recommendations",
         db_index=True,
     )
-    token = models.CharField(max_length=64, db_index=True, blank=True, default="")
+    token = models.CharField(
+        max_length=64, db_index=True, null=True, blank=True, default=""
+    )
 
     ext_id = models.CharField(
         max_length=64, db_index=True, help_text="Внешний идентификатор для фронта"
