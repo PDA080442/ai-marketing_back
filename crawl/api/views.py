@@ -25,21 +25,19 @@ from .serializers import (
 )
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 
-# --- анализ / подготовка чанков ---
+# NEW: для ручного запуска анализа
 from crawl.services.text.chunk_store import ensure_chunks_for_snapshot
 from crawl.services.ai.analyzer import analyze_snapshot_full
 
 
-# ===== УТИЛИТЫ ==============================================================
+# ===== Утилиты ==============================================================
 
 
 def _norm_token(s: str) -> str:
-    """UUID без дефисов."""
     return (s or "").replace("-", "").strip()
 
 
 def _with_dashes(t: str) -> str:
-    """32-hex → UUID с дефисами (для поиска Scan.token)."""
     t = (t or "").strip()
     if len(t) == 32:
         return f"{t[0:8]}-{t[8:12]}-{t[12:16]}-{t[16:20]}-{t[20:32]}"
@@ -50,7 +48,20 @@ def _truthy(v: str | None) -> bool:
     return (v or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-# ===== SWAGGER СХЕМЫ ========================================================
+def _score_from_problems_qs(qs) -> int:
+    penalties = {"critical": 22, "high": 12, "medium": 6, "low": 2, "info": 0}
+    score = 100.0
+    for p in qs:
+        sev = (p.severity or "medium").lower()
+        occ = p.occurrences or 1
+        occ = max(1, min(int(occ), 10))
+        base_penalty = penalties.get(sev, 6)
+        mult = 1.0 + 0.35 * (occ - 1) ** 0.6
+        score -= base_penalty * mult
+    return max(1, min(100, round(score)))
+
+
+# ===== Swagger-схемы ========================================================
 
 
 class PanelTextOut(serializers.Serializer):
@@ -71,14 +82,14 @@ class PanelTextView(APIView):
                 type=OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
                 required=True,
-                description="Batch token (uuid с дефисами или 32-hex без дефисов)",
+                description="Batch token (uuid с дефисами или 32-hex без дефисов).",
             ),
             OpenApiParameter(
                 name="all",
                 type=OpenApiTypes.BOOL,
                 location=OpenApiParameter.QUERY,
                 required=False,
-                description="Если 1/true — агрегировать по всем страницам батча",
+                description="Если 1/true — вернуть агрегат по ВСЕМ страницам батча.",
             ),
         ],
         responses={200: PanelTextOut},
@@ -91,7 +102,7 @@ class PanelTextView(APIView):
         want_all = _truthy(request.query_params.get("all"))
         token_norm = _norm_token(raw)
 
-        # 1) Один последний снапшот (совместимость)
+        # 1) Режим одного снапшота (совместимость)
         if not want_all:
             chunks = PageTextChunk.objects.filter(token=token_norm).order_by("index")
             if not chunks.exists():
@@ -105,6 +116,7 @@ class PanelTextView(APIView):
                     chunks = PageTextChunk.objects.filter(snapshot=snap).order_by(
                         "index"
                     )
+
             return Response(
                 {"id": token_norm, "content": [c.content for c in chunks]}, status=200
             )
@@ -113,7 +125,7 @@ class PanelTextView(APIView):
         td = _with_dashes(token_norm)
         scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
 
-        pages: list[dict] = []
+        pages = []
         merged: list[str] = []
 
         if scan:
@@ -138,7 +150,6 @@ class PanelTextView(APIView):
                 )
                 merged.extend(lines)
         else:
-            # fallback если по token не нашли Scan, но есть чанки
             snap_ids = (
                 PageTextChunk.objects.filter(token=token_norm)
                 .values_list("snapshot_id", flat=True)
@@ -185,7 +196,7 @@ class PanelTextView(APIView):
             OpenApiTypes.INT,
             OpenApiParameter.QUERY,
             required=False,
-            description="Snapshot ID или Job ID (авто-распознавание)",
+            description="Snapshot ID or Job ID (fallback logic)",
         ),
         OpenApiParameter(
             "snapshot_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False
@@ -213,7 +224,7 @@ class ProblemListView(ListAPIView):
             if qs_tok.exists():
                 return qs_tok.order_by("id")
 
-            # 2) Фоллбек — все снапшоты батча
+            # 2) Фоллбек через scan → snapshots
             td = _with_dashes(token)
             scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
             if scan:
@@ -226,7 +237,7 @@ class ProblemListView(ListAPIView):
                 if qs.exists():
                     return qs.order_by("id")
 
-        # 3) По snapshot_id / job_id
+        # 3) Явный snapshot_id/job_id
         if raw_id:
             if base.filter(snapshot_id=raw_id).exists():
                 return base.filter(snapshot_id=raw_id).order_by("id")
@@ -267,12 +278,15 @@ class ProblemScoreView(APIView):
 
         base = ProblemScore.objects.all()
 
+        # --- 1) По токену есть явные записи ProblemScore?
         if token:
-            qs_tok = base.filter(token=token)
+            qs_tok = base.filter(token=token).order_by("-id")
             if qs_tok.exists():
-                obj = qs_tok.order_by("-id").first()
-                return Response({"score": int(getattr(obj, "score", 60))})
-
+                # Если много снапшотов — усредним
+                vals = list(qs_tok.values_list("score", flat=True))
+                if vals:
+                    return Response({"score": int(round(sum(vals) / len(vals)))})
+            # Фоллбек через scan → snapshots
             td = _with_dashes(token)
             scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
             if scan:
@@ -281,23 +295,62 @@ class ProblemScoreView(APIView):
                     .values_list("id", flat=True)
                     .distinct()
                 )
-                obj = base.filter(snapshot_id__in=snap_ids).order_by("-id").first()
-                if obj:
-                    return Response({"score": int(getattr(obj, "score", 60))})
+                vals = list(
+                    base.filter(snapshot_id__in=snap_ids).values_list(
+                        "score", flat=True
+                    )
+                )
+                if vals:
+                    return Response({"score": int(round(sum(vals) / len(vals)))})
 
+        # --- 2) Явный snapshot/job
         if raw_id:
             if base.filter(snapshot_id=raw_id).exists():
-                obj = base.filter(snapshot_id=raw_id).order_by("-id").first()
-                return Response({"score": int(getattr(obj, "score", 60))})
+                vals = list(
+                    base.filter(snapshot_id=raw_id).values_list("score", flat=True)
+                )
+                if vals:
+                    return Response({"score": int(round(sum(vals) / len(vals)))})
             else:
                 snap_ids = PageSnapshot.objects.filter(job_id=raw_id).values_list(
                     "id", flat=True
                 )
-                obj = base.filter(snapshot_id__in=snap_ids).order_by("-id").first()
-                return Response(
-                    {"score": int(getattr(obj, "score", 60)) if obj else 60}
+                vals = list(
+                    base.filter(snapshot_id__in=snap_ids).values_list(
+                        "score", flat=True
+                    )
                 )
+                if vals:
+                    return Response({"score": int(round(sum(vals) / len(vals)))})
 
+        # --- 3) В БД нет ProblemScore → посчитаем по проблемам (чтобы не было «вечных 60»)
+        problems_qs = None
+        if token:
+            problems_qs = Problem.objects.filter(token=token)
+            if not problems_qs.exists():
+                td = _with_dashes(token)
+                scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
+                if scan:
+                    snap_ids = (
+                        PageSnapshot.objects.filter(job__scan=scan)
+                        .values_list("id", flat=True)
+                        .distinct()
+                    )
+                    problems_qs = Problem.objects.filter(snapshot_id__in=snap_ids)
+
+        elif raw_id:
+            if Problem.objects.filter(snapshot_id=raw_id).exists():
+                problems_qs = Problem.objects.filter(snapshot_id=raw_id)
+            else:
+                snap_ids = PageSnapshot.objects.filter(job_id=raw_id).values_list(
+                    "id", flat=True
+                )
+                problems_qs = Problem.objects.filter(snapshot_id__in=snap_ids)
+
+        if problems_qs and problems_qs.exists():
+            return Response({"score": _score_from_problems_qs(problems_qs)})
+
+        # Ничего не нашли — вернём нейтральный
         return Response({"score": 60})
 
 
@@ -313,7 +366,7 @@ class ProblemScoreView(APIView):
             type=OpenApiTypes.STR,
             location=OpenApiParameter.QUERY,
             required=True,
-            description="Batch token (с дефисами или без)",
+            description="Batch token (with or without dashes)",
         )
     ],
     responses={200: RecommendationSerializer(many=True)},
@@ -331,7 +384,7 @@ class RecommendationListView(ListAPIView):
         if qs.exists():
             return qs.order_by("id")
 
-        # Фоллбек: по снапшотам батча
+        # Фоллбек, если token не записан в рекомендациях — искать по снапшотам батча
         td = _with_dashes(token)
         scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
         if not scan:
@@ -345,7 +398,7 @@ class RecommendationListView(ListAPIView):
         return Recommendation.objects.filter(snapshot_id__in=snap_ids).order_by("id")
 
 
-# ===== DEBUG: РУЧНОЙ ЗАПУСК АНАЛИЗА =========================================
+# ===== DEBUG: ручной запуск анализа =========================================
 
 
 @extend_schema(
@@ -391,7 +444,6 @@ class AnalyzeNowView(APIView):
 
         analyzed_ids: List[int] = []
         for s in snaps:
-            # чтобы LLM/эвристики имели текст
             ensure_chunks_for_snapshot(
                 s, max_tokens=1200, min_tokens=300, overlap_sentences=1
             )
