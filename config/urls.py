@@ -24,6 +24,7 @@ from drf_spectacular.views import (
     SpectacularSwaggerView,
     SpectacularRedocView,
 )
+from crawl.api.views import AnalyzeNowView
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -45,6 +46,7 @@ urlpatterns = [
     # Crawl (как и было)
     path("", include("crawl.api.urls")),
     path("", include("crawl.urls")),
+    path("problems/analyze/", AnalyzeNowView.as_view(), name="problems-analyze"),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
 if settings.DEBUG:

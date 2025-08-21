@@ -5,6 +5,7 @@ import json
 from typing import Dict, Any, List
 
 REQUIRED_TOP_KEYS = ("problems", "recommendations", "score")
+DEFAULT_PAYLOAD = {"problems": [], "recommendations": [], "score": {"score": 60.0}}
 
 
 class MistralClient:
@@ -13,99 +14,105 @@ class MistralClient:
     def __init__(self):
         self.api_key = os.getenv("OPENROUTER_API_KEY")
         self.model = os.getenv("OPENROUTER_MODEL", "mistralai/mistral-nemo:free")
-        if not self.api_key:
-            raise ValueError("OPENROUTER_API_KEY is not set")
+        self.enabled = bool(self.api_key)
 
     def chat(self, messages: List[Dict[str, Any]]) -> str:
         """
         Делает запрос к OpenRouter Chat Completions и возвращает контент строки.
+        Если ключа нет или случилась ошибка сети — возвращает пустую строку.
         """
-        url = f"{self.BASE_URL}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": self.model,
-            "messages": messages,
-        }
+        if not self.enabled:
+            return ""
 
-        resp = requests.post(url, headers=headers, json=payload, timeout=60)
-        if resp.status_code != 200:
-            raise RuntimeError(f"API error {resp.status_code}: {resp.text}")
+        try:
+            url = f"{self.BASE_URL}/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                # рекомендации OpenRouter — полезно иметь:
+                "HTTP-Referer": os.getenv("OPENROUTER_REFERRER", "http://localhost"),
+                "X-Title": os.getenv("OPENROUTER_TITLE", "marketing-backend"),
+            }
+            payload = {"model": self.model, "messages": messages}
 
-        data = resp.json()
-        return data["choices"][0]["message"]["content"]
+            resp = requests.post(url, headers=headers, json=payload, timeout=60)
+            if resp.status_code != 200:
+                # не валим процесс — тихо фоллбечимся
+                return ""
+            data = resp.json()
+            return (data.get("choices") or [{}])[0].get("message", {}).get(
+                "content", ""
+            ) or ""
+        except Exception:
+            return ""
+
+
+def _try_parse_json(text: str) -> Dict[str, Any]:
+    """Робастный парсер: убираем ```json/``` и вырезаем первый {...}."""
+    t = (text or "").strip()
+    if not t:
+        return {}
+
+    # убрать ограды ```json ... ```
+    if t.startswith("```"):
+        t = t.replace("```json", "```").replace("```JSON", "```")
+        t = t.replace("```", "").strip()
+
+    # сначала прямая попытка
+    try:
+        return json.loads(t)
+    except Exception:
+        pass
+
+    # вырезать первую JSON-скобу
+    start, end = t.find("{"), t.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        try:
+            return json.loads(t[start : end + 1])
+        except Exception:
+            return {}
+    return {}
 
 
 def chat_json(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Вызывает MistralClient.chat(messages) и приводит результат к dict.
-    Гарантирует наличие problems[], recommendations[], score{"score": number}.
+    Никогда не бросает исключений наружу — всегда возвращает словарь.
     """
-    client = MistralClient()
-    resp = client.chat(messages)  # строка JSON от LLM
+    try:
+        client = MistralClient()
+        resp_text = client.chat(messages)  # строка (может быть пустой)
+        if resp_text:
+            print("RAW LLM RESPONSE >>>", resp_text[:500])
+        data = _try_parse_json(resp_text)
 
-    # нормализация
-    if isinstance(resp, str):
-        text = resp.strip()
-        if not text:
-            raise ValueError("Empty response from Mistral")
+        # если не разобрали — дефолт
+        if not isinstance(data, dict) or not data:
+            return DEFAULT_PAYLOAD.copy()
 
-        # убираем возможные markdown-ограды ```json ... ```
-        if text.startswith("```"):
-            text = text.replace("```json", "```").replace("```JSON", "```")
-            text = text.replace("```", "").strip()
+        # наличие ключей
+        for k in REQUIRED_TOP_KEYS:
+            if k not in data:
+                data[k] = DEFAULT_PAYLOAD[k]
 
-        print("RAW LLM RESPONSE >>>", text[:500])
+        # типы списков
+        if not isinstance(data["problems"], list):
+            data["problems"] = []
+        if not isinstance(data["recommendations"], list):
+            data["recommendations"] = []
 
+        # score нормализуем
+        sc = data.get("score")
+        if isinstance(sc, dict):
+            val = sc.get("score")
+        else:
+            val = sc
         try:
-            data = json.loads(text)
-        except Exception:
-            # fallback: вырезаем первый {...}
-            start, end = text.find("{"), text.rfind("}")
-            if start != -1 and end != -1 and end > start:
-                try:
-                    data = json.loads(text[start : end + 1])
-                except Exception:
-                    data = {
-                        "problems": [],
-                        "recommendations": [],
-                        "score": {"score": 60.0},
-                    }
-            else:
-                data = {"problems": [], "recommendations": [], "score": {"score": 60.0}}
-
-    elif isinstance(resp, dict):
-        data = resp
-    else:
-        raise ValueError(f"Unsupported response type: {type(resp)}")
-
-    # проверка обязательных ключей
-    for k in REQUIRED_TOP_KEYS:
-        if k not in data:
-            raise ValueError(f"Missing top-level key: {k}")
-
-    # нормализация проблем/рекомендаций
-    if not isinstance(data["problems"], list):
-        data["problems"] = []
-    if not isinstance(data["recommendations"], list):
-        data["recommendations"] = []
-
-    # нормализация score
-    sc = data.get("score")
-    if isinstance(sc, (int, float, str)):
-        try:
-            data["score"] = {"score": float(sc)}
+            data["score"] = {"score": float(val)}
         except Exception:
             data["score"] = {"score": 60.0}
-    elif isinstance(sc, dict):
-        inner = sc.get("score")
-        try:
-            data["score"] = {"score": float(inner)}
-        except Exception:
-            data["score"] = {"score": 60.0}
-    else:
-        data["score"] = {"score": 60.0}
 
-    return data
+        return data
+    except Exception:
+        # железный фоллбек
+        return DEFAULT_PAYLOAD.copy()
