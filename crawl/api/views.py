@@ -91,31 +91,32 @@ class PanelTextView(APIView):
     ],
     responses={200: ProblemSerializer(many=True)},
 )
+# crawl/api/views.py
 class ProblemListView(ListAPIView):
     serializer_class = ProblemSerializer
 
     def get_queryset(self):
-        raw = self.request.query_params.get("token") or ""
-        token = _norm_token(raw)
-        if not token:
+        params = self.request.query_params
+        raw_token = params.get("token") or ""
+        token = _norm_token(raw_token)
+
+        snapshot_id = params.get("id") or params.get("snapshot_id")
+
+        qs = Problem.objects.all()
+
+        # опционально по token
+        if token:
+            qs = qs.filter(token=token)
+
+        # опционально по snapshot_id
+        if snapshot_id:
+            qs = qs.filter(snapshot_id=snapshot_id)
+
+        # если ничего не передали — пусто (как и было по факту)
+        if not token and not snapshot_id:
             return Problem.objects.none()
 
-        # 1) прямой поиск по нормализованному token
-        qs = Problem.objects.filter(token=token)
-        if qs.exists():
-            return qs.order_by("id")
-
-        # 2) фоллбек: через snapshot (если старые записи без корректного token)
-        td = _with_dashes(token)
-        snap = (
-            PageSnapshot.objects.filter(job__scan__token__in=[td, raw])
-            .order_by("-id")
-            .first()
-        )
-        if not snap:
-            return Problem.objects.none()
-
-        return Problem.objects.filter(snapshot=snap).order_by("id")
+        return qs.order_by("id")
 
 
 class ProblemScoreView(APIView):
@@ -133,36 +134,26 @@ class ProblemScoreView(APIView):
         ],
         responses={200: ProblemScoreSerializer},
     )
-    def get(self, request):
-        raw = request.query_params.get("token") or ""
-        token = _norm_token(raw)
-        if not token:
-            # безопасный дефолт, чтобы фронт не видел 0 из-за отсутствия записи
+    def get(self, request, *args, **kwargs):
+        params = request.query_params
+        raw_token = params.get("token") or ""
+        token = _norm_token(raw_token)
+
+        snapshot_id = params.get("id") or params.get("snapshot_id")
+
+        qs = ProblemScore.objects.all()
+
+        if token:
+            qs = qs.filter(token=token)
+        if snapshot_id:
+            qs = qs.filter(snapshot_id=snapshot_id)
+
+        score_obj = qs.order_by("-id").first()
+        if not score_obj:
+            # сохраняем прежнее поведение по умолчанию
             return Response({"score": 60})
 
-        # 1) сначала по нормализованному token
-        obj = ProblemScore.objects.filter(token=token).order_by("-created_at").first()
-        if obj:
-            return Response({"score": int(obj.score)})
-
-        # 2) фоллбек: найти снапшот по Scan.token (uuid с/без дефисов), затем взять его score
-        td = _with_dashes(token)
-        snap = (
-            PageSnapshot.objects.filter(job__scan__token__in=[td, raw])
-            .order_by("-id")
-            .first()
-        )
-        if snap:
-            obj2 = (
-                ProblemScore.objects.filter(snapshot=snap)
-                .order_by("-created_at")
-                .first()
-            )
-            if obj2:
-                return Response({"score": int(obj2.score)})
-
-        # 3) совсем нет данных — вернуть 60, не 0
-        return Response({"score": 60})
+        return Response({"score": score_obj.score})
 
 
 # --- RECOMMENDATIONS ---
