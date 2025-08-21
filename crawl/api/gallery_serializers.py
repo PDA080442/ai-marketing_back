@@ -6,15 +6,28 @@ from typing import Any, Dict, Iterable, List, Tuple
 from django.conf import settings
 from rest_framework import serializers
 
-# Pillow опционален — размеры выставим в (0, 0), если пакета нет
+# Pillow опционален: если его нет — просто не сможем прочитать размеры
 try:
     from PIL import Image  # type: ignore
 except Exception:  # noqa: BLE001
     Image = None  # type: ignore
 
 
+# ----------------------------- helpers ----------------------------------
+
+
+def _norm_rel(rel_path: str) -> str:
+    """
+    Нормализуем относительный путь: убираем ведущие слэши/бэкслэши.
+    Это важно, т.к. Path(MEDIA_ROOT) / "/foo.png" => "/foo.png" (MEDIA_ROOT теряется).
+    """
+    return str(rel_path).lstrip("/\\")
+
+
 def _image_size(full_path: Path) -> Tuple[int, int]:
-    """Безопасно читаем размер изображения (или (0, 0) при ошибке/отсутствии PIL)."""
+    """
+    Безопасно читаем размер изображения (или (0, 0) при ошибке/отсутствии PIL).
+    """
     if not Image:
         return (0, 0)
     try:
@@ -22,6 +35,9 @@ def _image_size(full_path: Path) -> Tuple[int, int]:
             return (int(im.width), int(im.height))
     except Exception:  # noqa: BLE001
         return (0, 0)
+
+
+# --------------------------- serializers ---------------------------------
 
 
 class ScreenshotItemSer(serializers.Serializer):
@@ -42,21 +58,22 @@ class ScreenshotItemSer(serializers.Serializer):
     def _abs_media_url(request, rel_path: str) -> str:
         """
         Строит абсолютный URL к файлу в MEDIA.
+        Всегда приводим путь к относительному (без ведущего слэша).
         """
         from django.utils.encoding import iri_to_uri
         from urllib.parse import urljoin
 
         base = (settings.MEDIA_URL or "/media/").rstrip("/") + "/"
-        rel_url = iri_to_uri(urljoin(base, str(rel_path).lstrip("/")))
+        rel_url = iri_to_uri(urljoin(base, _norm_rel(rel_path)))
         return request.build_absolute_uri(rel_url)
 
     @classmethod
     def build_item(cls, ps, request) -> Dict[str, Any]:
         """
         Собирает словарь для одного PageSnapshot.
-        Здесь же безопасно читает размеры файла.
+        Здесь же безопасно читаем размеры файла.
         """
-        rel = ps.screenshot  # путь относительно MEDIA_ROOT
+        rel = _norm_rel(ps.screenshot)  # путь относительно MEDIA_ROOT
         full = Path(settings.MEDIA_ROOT) / rel
         width, height = _image_size(full)
 
@@ -89,7 +106,7 @@ class ScreenshotDownloadSer(serializers.Serializer):
 
     @classmethod
     def from_snapshot(cls, ps, request) -> Dict[str, Any]:
-        rel = ps.screenshot
+        rel = _norm_rel(ps.screenshot)
         url = ScreenshotItemSer._abs_media_url(request, rel)
         file_name = Path(settings.MEDIA_ROOT, rel).name
         return {"id": str(ps.id), "url": url, "fileName": file_name}
