@@ -43,6 +43,7 @@ urlpatterns = [
     path("panel/", include("crawl.api.panel_urls")),
     path("gallery/", include("crawl.api.gallery_urls")),
     # Crawl (как и было)
+    path("", include("crawl.api.urls")),
     path("", include("crawl.urls")),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
