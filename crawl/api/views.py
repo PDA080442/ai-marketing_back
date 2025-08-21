@@ -48,19 +48,6 @@ def _truthy(v: str | None) -> bool:
     return (v or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _score_from_problems_qs(qs) -> int:
-    penalties = {"critical": 22, "high": 12, "medium": 6, "low": 2, "info": 0}
-    score = 100.0
-    for p in qs:
-        sev = (p.severity or "medium").lower()
-        occ = p.occurrences or 1
-        occ = max(1, min(int(occ), 10))
-        base_penalty = penalties.get(sev, 6)
-        mult = 1.0 + 0.35 * (occ - 1) ** 0.6
-        score -= base_penalty * mult
-    return max(1, min(100, round(score)))
-
-
 # ===== Swagger-схемы ========================================================
 
 
@@ -218,13 +205,11 @@ class ProblemListView(ListAPIView):
 
         base = Problem.objects.all()
 
-        # 1) По token
         if token:
             qs_tok = base.filter(token=token)
             if qs_tok.exists():
                 return qs_tok.order_by("id")
 
-            # 2) Фоллбек через scan → snapshots
             td = _with_dashes(token)
             scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
             if scan:
@@ -237,7 +222,6 @@ class ProblemListView(ListAPIView):
                 if qs.exists():
                     return qs.order_by("id")
 
-        # 3) Явный snapshot_id/job_id
         if raw_id:
             if base.filter(snapshot_id=raw_id).exists():
                 return base.filter(snapshot_id=raw_id).order_by("id")
@@ -277,57 +261,13 @@ class ProblemScoreView(APIView):
         raw_id = p.get("snapshot_id") or p.get("job_id") or p.get("id")
 
         base = ProblemScore.objects.all()
+        scores: List[int] = []
 
-        # --- 1) По токену есть явные записи ProblemScore?
         if token:
-            qs_tok = base.filter(token=token).order_by("-id")
+            qs_tok = base.filter(token=token)
             if qs_tok.exists():
-                # Если много снапшотов — усредним
-                vals = list(qs_tok.values_list("score", flat=True))
-                if vals:
-                    return Response({"score": int(round(sum(vals) / len(vals)))})
-            # Фоллбек через scan → snapshots
-            td = _with_dashes(token)
-            scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
-            if scan:
-                snap_ids = (
-                    PageSnapshot.objects.filter(job__scan=scan)
-                    .values_list("id", flat=True)
-                    .distinct()
-                )
-                vals = list(
-                    base.filter(snapshot_id__in=snap_ids).values_list(
-                        "score", flat=True
-                    )
-                )
-                if vals:
-                    return Response({"score": int(round(sum(vals) / len(vals)))})
-
-        # --- 2) Явный snapshot/job
-        if raw_id:
-            if base.filter(snapshot_id=raw_id).exists():
-                vals = list(
-                    base.filter(snapshot_id=raw_id).values_list("score", flat=True)
-                )
-                if vals:
-                    return Response({"score": int(round(sum(vals) / len(vals)))})
+                scores = list(qs_tok.values_list("score", flat=True))
             else:
-                snap_ids = PageSnapshot.objects.filter(job_id=raw_id).values_list(
-                    "id", flat=True
-                )
-                vals = list(
-                    base.filter(snapshot_id__in=snap_ids).values_list(
-                        "score", flat=True
-                    )
-                )
-                if vals:
-                    return Response({"score": int(round(sum(vals) / len(vals)))})
-
-        # --- 3) В БД нет ProblemScore → посчитаем по проблемам (чтобы не было «вечных 60»)
-        problems_qs = None
-        if token:
-            problems_qs = Problem.objects.filter(token=token)
-            if not problems_qs.exists():
                 td = _with_dashes(token)
                 scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
                 if scan:
@@ -336,22 +276,32 @@ class ProblemScoreView(APIView):
                         .values_list("id", flat=True)
                         .distinct()
                     )
-                    problems_qs = Problem.objects.filter(snapshot_id__in=snap_ids)
+                    scores = list(
+                        base.filter(snapshot_id__in=snap_ids).values_list(
+                            "score", flat=True
+                        )
+                    )
 
-        elif raw_id:
-            if Problem.objects.filter(snapshot_id=raw_id).exists():
-                problems_qs = Problem.objects.filter(snapshot_id=raw_id)
+        if not scores and raw_id:
+            if base.filter(snapshot_id=raw_id).exists():
+                scores = list(
+                    base.filter(snapshot_id=raw_id).values_list("score", flat=True)
+                )
             else:
                 snap_ids = PageSnapshot.objects.filter(job_id=raw_id).values_list(
                     "id", flat=True
                 )
-                problems_qs = Problem.objects.filter(snapshot_id__in=snap_ids)
+                scores = list(
+                    base.filter(snapshot_id__in=snap_ids).values_list(
+                        "score", flat=True
+                    )
+                )
 
-        if problems_qs and problems_qs.exists():
-            return Response({"score": _score_from_problems_qs(problems_qs)})
+        if not scores:
+            return Response({"score": 60})
 
-        # Ничего не нашли — вернём нейтральный
-        return Response({"score": 60})
+        avg = int(round(sum(scores) / max(1, len(scores))))
+        return Response({"score": avg})
 
 
 # ===== РЕКОМЕНДАЦИИ =========================================================
@@ -384,7 +334,6 @@ class RecommendationListView(ListAPIView):
         if qs.exists():
             return qs.order_by("id")
 
-        # Фоллбек, если token не записан в рекомендациях — искать по снапшотам батча
         td = _with_dashes(token)
         scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
         if not scan:

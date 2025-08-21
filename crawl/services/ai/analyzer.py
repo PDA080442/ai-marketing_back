@@ -1,6 +1,7 @@
 # crawl/services/ai/analyzer.py
 from __future__ import annotations
 
+import re
 import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple
@@ -27,33 +28,112 @@ def _slug16(seed: str) -> str:
     return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
 
 
-def _score_from_problems(problems: List[Dict[str, Any]]) -> int:
+def _safe_float(x: Any, default: float = 0.0) -> float:
+    try:
+        return float(x)
+    except Exception:
+        return default
+
+
+def _join_chunks_text(chunks: List[Tuple[int, str]]) -> str:
+    return "\n".join(t for _, t in chunks).strip()
+
+
+def _count_cta(text: str) -> int:
+    kws = [
+        r"\bget started\b",
+        r"\bsign up\b",
+        r"\bbuy now\b",
+        r"\bsubscribe\b",
+        r"\btry( now)?\b",
+        r"\bstart( now)?\b",
+        r"\bcontact us\b",
+        r"\badd to cart\b",
+        r"\bsign in\b",
+        # ru
+        r"\bзарегистрируй(тесь|ся)\b",
+        r"\bоформить заказ\b",
+        r"\bкупить\b",
+        r"\bначать\b",
+        r"\bподписать(ся)?\b",
+        r"\bузнать подробнее\b",
+    ]
+    c = 0
+    low = text.lower()
+    for p in kws:
+        if re.search(p, low):
+            c += 1
+    return c
+
+
+def _heuristic_score(
+    ctx: Dict[str, Any], texts: List[str], problems: List[Dict[str, Any]]
+) -> int:
     """
-    Детерминированный расчёт CRO-оценки из списка проблем.
-    Простая модель штрафов по severity + учёт occurrences (с мягким ростом).
+    «Реалистичный» балл без LLM.
+    Сигналы:
+      + мета (title/description/H1/H2)
+      + CTA-ключи
+      + длина контента
+      - штрафы за проблемы (severity * weight * occurrences)
     """
-    # Базово 100, снимаем штрафы.
-    penalties = {
-        "critical": 22,
-        "high": 12,
-        "medium": 6,
-        "low": 2,
-        "info": 0,
-    }
-    score = 100.0
+    total_text = "\n".join(texts or []).strip()
+    L = len(total_text)
+
+    # База
+    score = 80.0  # базовый «нормальный» уровень
+
+    # Метаданные
+    if (ctx.get("title") or "").strip():
+        score += 4
+    else:
+        score -= 6
+
+    if (ctx.get("description") or "").strip():
+        score += 3
+    else:
+        score -= 3
+
+    if (ctx.get("h1") or "").strip():
+        score += 3
+    else:
+        score -= 5
+
+    h2n = len(ctx.get("h2") or [])
+    if h2n:
+        score += min(3, h2n)  # максимум +3
+
+    # CTA
+    cta_hits = _count_cta(total_text)
+    if cta_hits >= 2:
+        score += 4
+    elif cta_hits == 1:
+        score += 2
+    else:
+        score -= 4
+
+    # Длина контента
+    if L < 300:
+        score -= 15
+    elif L < 1000:
+        score -= 6
+    elif L > 5000:
+        score += 3  # много инфы — лёгкий плюс
+
+    # Штрафы за проблемы
+    sev_w = {"info": 1.0, "low": 3.0, "medium": 7.0, "high": 12.0, "critical": 20.0}
+    penalty = 0.0
     for p in problems or []:
-        sev = str(p.get("severity") or "medium").lower()
-        occ = p.get("occurrences")
-        try:
-            occ = int(occ) if occ is not None else 1
-        except Exception:
-            occ = 1
-        occ = max(1, min(occ, 10))  # ограничим от выбросов
-        base_penalty = penalties.get(sev, 6)
-        # мягкая функция усиления штрафа по повторяемости
-        mult = 1.0 + 0.35 * (occ - 1) ** 0.6
-        score -= base_penalty * mult
-    return max(1, min(100, round(score)))
+        s = str(p.get("severity", "medium")).lower()
+        occ = int(p.get("occurrences") or 1)
+        penalty += sev_w.get(s, 6.0) * min(occ, 5)
+    # ограничим «ядовитость» штрафа
+    penalty = min(45.0, penalty * 1.0)
+    score -= penalty
+
+    # Нормировка
+    score = max(0.0, min(100.0, score))
+    return int(round(score))
 
 
 @dataclass
@@ -85,27 +165,17 @@ class Accumulator:
             else:
 
                 def ratio(x: Dict[str, Any]) -> float:
-                    try:
-                        imp = float(x.get("impact") or 0)
-                        # effort может быть строкой уровня "low/medium/high" — защитимся:
-                        eff_raw = x.get("effort")
-                        if isinstance(eff_raw, (int, float)) or (
-                            isinstance(eff_raw, str)
-                            and eff_raw.replace(".", "", 1).isdigit()
-                        ):
-                            eff = float(eff_raw)
-                        else:
-                            eff = 0.5
-                        return imp / max(eff, 0.001)
-                    except Exception:
-                        return 0.0
+                    imp = _safe_float(x.get("impact"), 0.0)
+                    eff = _safe_float(x.get("effort"), 0.5)
+                    return imp / max(eff, 0.001)
 
                 if ratio(r) > ratio(cur):
                     self.recos[key] = r
 
-        # score
+        # score — копим только когда он действительно пришёл от модели
         sc = payload.get("score", {}).get("score")
-        if isinstance(sc, (int, float)):
+        if isinstance(sc, (int, float)) and sc != 60.0:
+            # 60 часто наш дефолт — не хотим усреднять его
             self.scores.append(float(sc))
 
     def build(self) -> Dict[str, Any]:
@@ -113,7 +183,7 @@ class Accumulator:
         return {
             "problems": list(self.problems.values()),
             "recommendations": list(self.recos.values()),
-            "score": {"score": score if score is not None else 60.0},
+            "score": {"score": score},  # финальная нормализация ниже
         }
 
 
@@ -184,7 +254,7 @@ def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) 
                 "details": r.get("details") or "",
                 "category": r.get("category") or "CRO",
                 "priority": r.get("priority") or "medium",
-                "impact": float(r.get("impact") or 0.0),
+                "impact": _safe_float(r.get("impact"), 0.0),
                 "effort": str(r.get("effort") or ""),
                 "excerpt": (r.get("excerpt") or "")[:500],
             },
@@ -195,7 +265,7 @@ def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) 
     if isinstance(val, (int, float)):
         ProblemScore.objects.update_or_create(
             snapshot=snapshot,
-            defaults={"token": token_norm, "score": int(val)},
+            defaults={"token": token_norm, "score": int(round(val))},
         )
 
 
@@ -209,8 +279,7 @@ def analyze_snapshot_full(
     Полный анализ снапшота:
       - гарантируем чанки;
       - MAP по чанкам → REDUCE;
-      - фоллбек-эвристики, если LLM дал пустые проблемы/рекомендации;
-      - детерминированный score по проблемам, если у LLM нет / он дефолтный;
+      - если LLM недоступен → используем эвристику проблем и считаем балл сами;
       - запись результатов (token нормализуется при записи).
     """
     snap = PageSnapshot.objects.select_related("job__scan").get(id=snapshot_id)
@@ -242,15 +311,25 @@ def analyze_snapshot_full(
         payload = _call_model(msgs) or {
             "problems": [],
             "recommendations": [],
-            "score": {"score": 60.0},
+            "score": {"score": None},
         }
+
+        # Если у ответа есть __debug со статусом != 200 (429, 5xx и т.п.) —
+        # не учитываем модельный score.
+        dbg = payload.get("__debug", {})
+        if isinstance(dbg, dict) and int(dbg.get("status") or 200) != 200:
+            payload = dict(payload)
+            payload["score"] = {"score": None}
+
         acc.add_items(payload)
 
     final_payload = acc.build()
 
     # --- Фоллбек проблем (если пусто)
     if not final_payload.get("problems"):
-        heur_problems = basic_problems(ctx, [t for _, t in chunks] or (snap.text or ""))
+        heur_problems = basic_problems(
+            ctx, [_t for _, _t in chunks] or (snap.text or "")
+        )
         final_payload["problems"] = heur_problems
 
     # --- Фоллбек рекомендаций (если пусто)
@@ -259,11 +338,11 @@ def analyze_snapshot_full(
             ctx, final_payload.get("problems") or []
         )
 
-    # --- Реальный score: если у модели нет/дефолт 60 → считаем по проблемам
-    llm_score = final_payload.get("score", {}).get("score")
-    if not isinstance(llm_score, (int, float)) or int(llm_score) == 60:
+    # --- Балл: если от модели не пришло ничего годного — считаем сами
+    if not isinstance(final_payload.get("score", {}).get("score"), (int, float)):
+        texts = [t for _, t in chunks] or [(snap.text or "")]
         final_payload["score"] = {
-            "score": _score_from_problems(final_payload["problems"])
+            "score": _heuristic_score(ctx, texts, final_payload["problems"])
         }
 
     # Запись в БД
