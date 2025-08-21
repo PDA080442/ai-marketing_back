@@ -4,6 +4,7 @@ from .views import (
     ProblemListView,
     ProblemScoreView,
     RecommendationListView,
+    AnalyzeNowView,
 )
 
 urlpatterns = [
@@ -14,4 +15,5 @@ urlpatterns = [
     path("problems/score/", ProblemScoreView.as_view()),
     # RECOMMENDATIONS
     path("recommendations/list/", RecommendationListView.as_view()),
+    path("problems/analyze/", AnalyzeNowView.as_view()),
 ]

@@ -14,28 +14,32 @@ from crawl.models import (
     ProblemScore,
     Recommendation,
     PageSnapshot,
-    CrawlJob,  # <— добавлено: берём все джобы батча
-    Scan,  # <— добавлено: ищем сам батч по токену
+    CrawlJob,
+    Scan,
 )
 from .serializers import (
-    PageTextChunkSerializer,  # оставляем импорт как было
+    PageTextChunkSerializer,
     ProblemSerializer,
     ProblemScoreSerializer,
     RecommendationSerializer,
 )
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 
+# --- анализ / подготовка чанков ---
+from crawl.services.text.chunk_store import ensure_chunks_for_snapshot
+from crawl.services.ai.analyzer import analyze_snapshot_full
 
-# ===== Утилиты ==============================================================
+
+# ===== УТИЛИТЫ ==============================================================
 
 
 def _norm_token(s: str) -> str:
-    """Приводим токен к каноничному виду (без дефисов)."""
+    """UUID без дефисов."""
     return (s or "").replace("-", "").strip()
 
 
 def _with_dashes(t: str) -> str:
-    """Преобразуем 32-символьный hex в UUID-вид с дефисами (для поиска Scan.token)."""
+    """32-hex → UUID с дефисами (для поиска Scan.token)."""
     t = (t or "").strip()
     if len(t) == 32:
         return f"{t[0:8]}-{t[8:12]}-{t[12:16]}-{t[16:20]}-{t[20:32]}"
@@ -46,16 +50,15 @@ def _truthy(v: str | None) -> bool:
     return (v or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-# ===== Swagger-схемы (только для описания) ==================================
+# ===== SWAGGER СХЕМЫ ========================================================
 
 
 class PanelTextOut(serializers.Serializer):
     id = serializers.CharField()
     content = serializers.ListField(child=serializers.CharField())
-    # дополнительно в ответе будет "pages": [...], но схему не жёстко фиксируем
 
 
-# ===== PANEL =================================================================
+# ===== PANEL ================================================================
 
 
 class PanelTextView(APIView):
@@ -68,14 +71,14 @@ class PanelTextView(APIView):
                 type=OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
                 required=True,
-                description="Batch token (uuid с дефисами или 32-hex без дефисов).",
+                description="Batch token (uuid с дефисами или 32-hex без дефисов)",
             ),
             OpenApiParameter(
                 name="all",
                 type=OpenApiTypes.BOOL,
                 location=OpenApiParameter.QUERY,
                 required=False,
-                description="Если 1/true — вернуть агрегат по ВСЕМ страницам батча.",
+                description="Если 1/true — агрегировать по всем страницам батча",
             ),
         ],
         responses={200: PanelTextOut},
@@ -88,7 +91,7 @@ class PanelTextView(APIView):
         want_all = _truthy(request.query_params.get("all"))
         token_norm = _norm_token(raw)
 
-        # --- Режим одного снапшота (совместимость со старым фронтом) ----------
+        # 1) Один последний снапшот (совместимость)
         if not want_all:
             chunks = PageTextChunk.objects.filter(token=token_norm).order_by("index")
             if not chunks.exists():
@@ -102,63 +105,46 @@ class PanelTextView(APIView):
                     chunks = PageTextChunk.objects.filter(snapshot=snap).order_by(
                         "index"
                     )
-
             return Response(
-                {"id": token_norm, "content": [c.content for c in chunks]},
-                status=200,
+                {"id": token_norm, "content": [c.content for c in chunks]}, status=200
             )
 
-        # --- Режим агрегата по ВСЕМ страницам батча ---------------------------
+        # 2) Агрегат по всему батчу
         td = _with_dashes(token_norm)
-
-        # 1) Ищем сам батч
         scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
 
-        pages = []
+        pages: list[dict] = []
         merged: list[str] = []
 
         if scan:
-            # 2) Берём ВСЕ джобы этого батча (это и есть твои переданные URL'ы)
             jobs = CrawlJob.objects.filter(scan=scan).order_by("id")
-
             for job in jobs:
                 snap = PageSnapshot.objects.filter(job=job).order_by("-id").first()
                 lines: List[str] = []
-
                 if snap:
-                    # обычный путь — читаем чанки снапшота
                     qs = PageTextChunk.objects.filter(snapshot=snap).order_by("index")
                     if qs.exists():
                         lines = [c.content for c in qs]
                     elif (snap.text or "").strip():
-                        # защитный путь — если чанков ещё нет, но snapshot.text уже есть
                         lines = [snap.text.strip()]
-                else:
-                    # снапшот ещё не создан (джоб в очереди/упал) — контент пуст
-                    lines = []
-
                 pages.append(
                     {
                         "job_id": job.id,
                         "snapshot_id": getattr(snap, "id", None),
                         "url": job.url,
-                        "status": job.status,  # queued / running / done / error
+                        "status": job.status,
                         "content": lines,
                     }
                 )
-
-                # В агрегат добавляем только реальные строки (пусть даже пустые страницы видны в pages)
                 merged.extend(lines)
-
         else:
-            # Фоллбек: если вдруг Scan не нашёлся, попробуем собрать хотя бы то, что привязано к токену/снапам
+            # fallback если по token не нашли Scan, но есть чанки
             snap_ids = (
                 PageTextChunk.objects.filter(token=token_norm)
                 .values_list("snapshot_id", flat=True)
                 .distinct()
             )
             snaps = PageSnapshot.objects.filter(id__in=snap_ids).order_by("id")
-
             for s in snaps:
                 qs = PageTextChunk.objects.filter(snapshot=s).order_by("index")
                 lines = [c.content for c in qs]
@@ -177,14 +163,14 @@ class PanelTextView(APIView):
             {
                 "id": token_norm,
                 "content": merged,
-                "pages": pages,  # <— все URL батча здесь
+                "pages": pages,
                 "pages_count": len(pages),
             },
             status=200,
         )
 
 
-# ===== PROBLEMS ==============================================================
+# ===== ПРОБЛЕМЫ =============================================================
 
 
 @extend_schema(
@@ -192,32 +178,20 @@ class PanelTextView(APIView):
     summary="List problems for a token (and/or snapshot/job)",
     parameters=[
         OpenApiParameter(
-            "token",
-            OpenApiTypes.STR,
-            OpenApiParameter.QUERY,
-            required=False,
-            description="Batch token (with or without dashes)",
+            "token", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False
         ),
         OpenApiParameter(
             "id",
             OpenApiTypes.INT,
             OpenApiParameter.QUERY,
             required=False,
-            description="Snapshot ID or Job ID (fallback logic applies)",
+            description="Snapshot ID или Job ID (авто-распознавание)",
         ),
         OpenApiParameter(
-            "snapshot_id",
-            OpenApiTypes.INT,
-            OpenApiParameter.QUERY,
-            required=False,
-            description="Explicit snapshot_id",
+            "snapshot_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False
         ),
         OpenApiParameter(
-            "job_id",
-            OpenApiTypes.INT,
-            OpenApiParameter.QUERY,
-            required=False,
-            description="Job ID → include all snapshots of that job",
+            "job_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False
         ),
     ],
     responses={200: ProblemSerializer(many=True)},
@@ -227,28 +201,42 @@ class ProblemListView(ListAPIView):
 
     def get_queryset(self):
         p = self.request.query_params
-        token = _norm_token(p.get("token") or "")
+        raw = p.get("token") or ""
+        token = _norm_token(raw)
         raw_id = p.get("snapshot_id") or p.get("job_id") or p.get("id")
 
-        qs = Problem.objects.all()
+        base = Problem.objects.all()
+
+        # 1) По token
         if token:
-            qs = qs.filter(token=token)
+            qs_tok = base.filter(token=token)
+            if qs_tok.exists():
+                return qs_tok.order_by("id")
 
-        if raw_id:
-            if Problem.objects.filter(snapshot_id=raw_id).exists():
-                qs = qs.filter(snapshot_id=raw_id)
-            else:
+            # 2) Фоллбек — все снапшоты батча
+            td = _with_dashes(token)
+            scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
+            if scan:
                 snap_ids = (
-                    PageSnapshot.objects.filter(job_id=raw_id)
-                    .order_by("id")
+                    PageSnapshot.objects.filter(job__scan=scan)
                     .values_list("id", flat=True)
+                    .distinct()
                 )
-                qs = qs.filter(snapshot_id__in=snap_ids)
+                qs = base.filter(snapshot_id__in=snap_ids)
+                if qs.exists():
+                    return qs.order_by("id")
 
-        if not token and not raw_id:
-            return Problem.objects.none()
+        # 3) По snapshot_id / job_id
+        if raw_id:
+            if base.filter(snapshot_id=raw_id).exists():
+                return base.filter(snapshot_id=raw_id).order_by("id")
+            else:
+                snap_ids = PageSnapshot.objects.filter(job_id=raw_id).values_list(
+                    "id", flat=True
+                )
+                return base.filter(snapshot_id__in=snap_ids).order_by("id")
 
-        return qs.order_by("id")
+        return Problem.objects.none()
 
 
 class ProblemScoreView(APIView):
@@ -257,59 +245,63 @@ class ProblemScoreView(APIView):
         summary="Get overall Score for a token (and/or snapshot/job)",
         parameters=[
             OpenApiParameter(
-                "token",
-                OpenApiTypes.STR,
-                OpenApiParameter.QUERY,
-                required=False,
-                description="Batch token (with or without dashes)",
+                "token", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False
             ),
             OpenApiParameter(
-                "id",
-                OpenApiTypes.INT,
-                OpenApiParameter.QUERY,
-                required=False,
-                description="Snapshot ID or Job ID (fallback logic applies)",
+                "id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False
             ),
             OpenApiParameter(
-                "snapshot_id",
-                OpenApiTypes.INT,
-                OpenApiParameter.QUERY,
-                required=False,
-                description="Explicit snapshot_id",
+                "snapshot_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False
             ),
             OpenApiParameter(
-                "job_id",
-                OpenApiTypes.INT,
-                OpenApiParameter.QUERY,
-                required=False,
-                description="Job ID → include all snapshots of that job",
+                "job_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False
             ),
         ],
         responses={200: ProblemScoreSerializer},
     )
     def get(self, request, *args, **kwargs):
         p = request.query_params
-        token = _norm_token(p.get("token") or "")
+        raw = p.get("token") or ""
+        token = _norm_token(raw)
         raw_id = p.get("snapshot_id") or p.get("job_id") or p.get("id")
 
-        qs = ProblemScore.objects.all()
+        base = ProblemScore.objects.all()
+
         if token:
-            qs = qs.filter(token=token)
+            qs_tok = base.filter(token=token)
+            if qs_tok.exists():
+                obj = qs_tok.order_by("-id").first()
+                return Response({"score": int(getattr(obj, "score", 60))})
+
+            td = _with_dashes(token)
+            scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
+            if scan:
+                snap_ids = (
+                    PageSnapshot.objects.filter(job__scan=scan)
+                    .values_list("id", flat=True)
+                    .distinct()
+                )
+                obj = base.filter(snapshot_id__in=snap_ids).order_by("-id").first()
+                if obj:
+                    return Response({"score": int(getattr(obj, "score", 60))})
 
         if raw_id:
-            if ProblemScore.objects.filter(snapshot_id=raw_id).exists():
-                qs = qs.filter(snapshot_id=raw_id)
+            if base.filter(snapshot_id=raw_id).exists():
+                obj = base.filter(snapshot_id=raw_id).order_by("-id").first()
+                return Response({"score": int(getattr(obj, "score", 60))})
             else:
                 snap_ids = PageSnapshot.objects.filter(job_id=raw_id).values_list(
                     "id", flat=True
                 )
-                qs = qs.filter(snapshot_id__in=snap_ids)
+                obj = base.filter(snapshot_id__in=snap_ids).order_by("-id").first()
+                return Response(
+                    {"score": int(getattr(obj, "score", 60)) if obj else 60}
+                )
 
-        score_obj = qs.order_by("-id").first()
-        return Response({"score": int(getattr(score_obj, "score", 60))})
+        return Response({"score": 60})
 
 
-# ===== RECOMMENDATIONS =======================================================
+# ===== РЕКОМЕНДАЦИИ =========================================================
 
 
 @extend_schema(
@@ -321,7 +313,7 @@ class ProblemScoreView(APIView):
             type=OpenApiTypes.STR,
             location=OpenApiParameter.QUERY,
             required=True,
-            description="Batch token (with or without dashes)",
+            description="Batch token (с дефисами или без)",
         )
     ],
     responses={200: RecommendationSerializer(many=True)},
@@ -339,14 +331,71 @@ class RecommendationListView(ListAPIView):
         if qs.exists():
             return qs.order_by("id")
 
-        # фоллбек через snapshot (если токен в таблице рекомендаций не проставили)
+        # Фоллбек: по снапшотам батча
         td = _with_dashes(token)
-        snap = (
-            PageSnapshot.objects.filter(job__scan__token__in=[td, raw])
-            .order_by("-id")
-            .first()
-        )
-        if not snap:
+        scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
+        if not scan:
             return Recommendation.objects.none()
 
-        return Recommendation.objects.filter(snapshot=snap).order_by("id")
+        snap_ids = (
+            PageSnapshot.objects.filter(job__scan=scan)
+            .values_list("id", flat=True)
+            .distinct()
+        )
+        return Recommendation.objects.filter(snapshot_id__in=snap_ids).order_by("id")
+
+
+# ===== DEBUG: РУЧНОЙ ЗАПУСК АНАЛИЗА =========================================
+
+
+@extend_schema(
+    tags=["Problems", "Recommendations"],
+    summary="Analyze NOW (debug) — запускает анализ по token/snapshot/job и пишет в БД",
+    parameters=[
+        OpenApiParameter(
+            "token", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False
+        ),
+        OpenApiParameter(
+            "snapshot_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False
+        ),
+        OpenApiParameter(
+            "job_id", OpenApiTypes.INT, OpenApiParameter.QUERY, required=False
+        ),
+    ],
+    responses={200: OpenApiTypes.OBJECT},
+)
+class AnalyzeNowView(APIView):
+    def get(self, request):
+        p = request.query_params
+        raw = p.get("token") or ""
+        token = _norm_token(raw)
+        snapshot_id = p.get("snapshot_id")
+        job_id = p.get("job_id")
+
+        snaps: List[PageSnapshot] = []
+
+        if snapshot_id:
+            s = PageSnapshot.objects.filter(id=snapshot_id).first()
+            if s:
+                snaps = [s]
+        elif job_id:
+            snaps = list(PageSnapshot.objects.filter(job_id=job_id).order_by("id"))
+        elif token:
+            td = _with_dashes(token)
+            scan = Scan.objects.filter(token__in=[td, raw]).order_by("-id").first()
+            if scan:
+                snaps = list(PageSnapshot.objects.filter(job__scan=scan).order_by("id"))
+
+        if not snaps:
+            return Response({"analyzed": [], "count": 0})
+
+        analyzed_ids: List[int] = []
+        for s in snaps:
+            # чтобы LLM/эвристики имели текст
+            ensure_chunks_for_snapshot(
+                s, max_tokens=1200, min_tokens=300, overlap_sentences=1
+            )
+            analyze_snapshot_full(s.id)
+            analyzed_ids.append(s.id)
+
+        return Response({"analyzed": analyzed_ids, "count": len(analyzed_ids)})

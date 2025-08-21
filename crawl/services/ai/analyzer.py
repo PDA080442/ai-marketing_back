@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple
 
@@ -18,9 +17,8 @@ from crawl.models import (
 from .prompts import build_header_message, build_chunk_message, CATEGORIES
 from crawl.services.text.chunk_store import ensure_chunks_for_snapshot
 from crawl.services.ai.mistral_client import chat_json
-from .heuristics import basic_problems
+from .heuristics import basic_problems, basic_recommendations
 
-log = logging.getLogger(__name__)
 
 # ---------------------------- utils ----------------------------
 
@@ -49,7 +47,7 @@ class Accumulator:
                 ):
                     self.problems[key] = p
 
-        # recommendations (оставим сбор — фронту сейчас не критично)
+        # recommendations
         for r in payload.get("recommendations") or []:
             key = (r.get("title", "") + "|" + r.get("category", "")).lower().strip()
             cur = self.recos.get(key)
@@ -60,8 +58,14 @@ class Accumulator:
                 def ratio(x: Dict[str, Any]) -> float:
                     try:
                         imp = float(x.get("impact") or 0)
-                        eff = float(x.get("effort") or 0.001)
-                        return imp / eff
+                        eff_val = x.get("effort")
+                        eff = (
+                            float(eff_val)
+                            if isinstance(eff_val, (int, float, str))
+                            and str(eff_val).replace(".", "", 1).isdigit()
+                            else 0.5
+                        )
+                        return imp / max(eff, 0.001)
                     except Exception:
                         return 0.0
 
@@ -78,8 +82,7 @@ class Accumulator:
         return {
             "problems": list(self.problems.values()),
             "recommendations": list(self.recos.values()),
-            # важное: не фиксируем 60 здесь — пусть будет None, а потом посчитаем эвристически
-            "score": {"score": score},
+            "score": {"score": score if score is not None else 60.0},
         }
 
 
@@ -105,72 +108,8 @@ def _all_chunks(snapshot: PageSnapshot) -> List[Tuple[int, str]]:
 
 
 def _call_model(messages: List[dict]) -> Dict[str, Any]:
-    """
-    Безопасный вызов LLM: любые ошибки/429/кривой JSON -> пустой payload.
-    (Важно не возвращать здесь {score:60}, чтобы не «прибивать» среднее к 60.)
-    """
-    try:
-        resp = chat_json(
-            messages
-        )  # ожидаем dict с keys: problems, recommendations, score
-        return resp if isinstance(resp, dict) else {}
-    except Exception as e:
-        log.warning("LLM error in _call_model: %s. Falling back to empty payload.", e)
-        return {}
-
-
-def _apply_heuristics(
-    ctx: Dict[str, Any], chunks_texts: List[str]
-) -> List[Dict[str, Any]]:
-    """
-    Фоллбек, когда LLM вернул пусто/упал: отдаём базовые проблемы.
-    """
-    full_text = "\n".join(chunks_texts).strip()
-    try:
-        # совместимо с сигнатурой basic_problems(ctx, chunks_texts)
-        probs = basic_problems(ctx, [full_text])
-    except TypeError:
-        try:
-            probs = basic_problems(ctx, full_text)  # type: ignore[arg-type]
-        except Exception:
-            probs = []
-    except Exception:
-        probs = []
-
-    normed: List[Dict[str, Any]] = []
-    for p in probs or []:
-        normed.append(
-            {
-                "id": (
-                    p.get("id") or _slug16(p.get("title", "") + p.get("category", ""))
-                )[:64],
-                "title": (p.get("title") or "")[:512],
-                "details": p.get("details") or "",
-                "category": p.get("category") or "CRO",
-                "severity": p.get("severity") or "medium",
-                "selector": p.get("selector") or "",
-                "occurrences": int(p.get("occurrences") or 1),
-                "excerpt": (p.get("excerpt") or "")[:500],
-            }
-        )
-    return normed
-
-
-def _heuristic_score(problems: List[Dict[str, Any]]) -> int:
-    """
-    Простой эвристический скор от тяжести проблем.
-    Чем тяжелее и их больше — тем ниже балл.
-    """
-    weight = {"critical": 30, "high": 20, "medium": 10, "low": 5, "info": 0}
-    penalty = 0
-    for p in problems or []:
-        sev = str(p.get("severity", "medium")).lower()
-        occ = int(p.get("occurrences") or 1)
-        penalty += weight.get(sev, 10) * max(
-            1, min(occ, 5)
-        )  # ограничим вклад occurrence
-    score = max(0, min(100, 100 - penalty))
-    return int(score)
+    # chat_json оборачивает запрос к OpenRouter (Mistral) и отдаёт JSON
+    return chat_json(messages)
 
 
 # ---------------------------- write ----------------------------
@@ -200,7 +139,7 @@ def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) 
             },
         )
 
-    # Recommendations (не критично сейчас, но пусть пишутся)
+    # Recommendations
     for r in payload.get("recommendations") or []:
         ext_id = (r.get("id") or _slug16(r.get("title", "") + r.get("category", "")))[
             :64
@@ -220,7 +159,7 @@ def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) 
             },
         )
 
-    # Score (unique по snapshot)
+    # Score
     val = payload.get("score", {}).get("score")
     if isinstance(val, (int, float)):
         ProblemScore.objects.update_or_create(
@@ -239,58 +178,58 @@ def analyze_snapshot_full(
     Полный анализ снапшота:
       - гарантируем чанки;
       - MAP по чанкам → REDUCE;
-      - безопасный вызов LLM;
-      - фоллбек-эвристики, если пусто;
-      - считаем «живой» score (а не 60 по умолчанию);
+      - фоллбек-эвристики, если LLM дал пустые проблемы/рекомендации;
       - запись результатов.
     """
     snap = PageSnapshot.objects.select_related("job__scan").get(id=snapshot_id)
 
-    # токен из Scan; фронт может слать с дефисами, мы пишем без
+    # токен из Scan (в БД храним без дефисов)
     scan = getattr(snap.job, "scan", None)
     token = str(getattr(scan, "token", "") or "")
 
-    # Чанки
+    # гарантируем чанки
     num = ensure_chunks_for_snapshot(
         snap, max_tokens=1200, min_tokens=300, overlap_sentences=1
     )
     if num == 0:
         PageTextChunk.objects.update_or_create(
-            snapshot=snap, index=0, defaults={"content": (snap.text or "").strip()}
+            snapshot=snap,
+            index=0,
+            defaults={"content": (snap.text or "").strip()},
         )
 
+    # контекст и система
     ctx = _collect_site_ctx(snap)
     messages = build_header_message(ctx, categories=categories or CATEGORIES)
 
+    # MAP → REDUCE
     acc = Accumulator()
     chunks = _all_chunks(snap)
-    log.warning("[ANALYZE] snapshot=%s chunks=%d", snap.id, len(chunks))
-
-    # MAP → REDUCE
     for i, text in chunks:
         msgs = messages + [build_chunk_message(i, text)]
-        payload = _call_model(msgs)  # всегда dict, даже при ошибках LLM
+        payload = _call_model(msgs) or {
+            "problems": [],
+            "recommendations": [],
+            "score": {"score": 60.0},
+        }
         acc.add_items(payload)
 
     final_payload = acc.build()
 
-    # Если проблем нет — добавим эвристики (например, при 429)
+    # --- фоллбек проблем (если пусто)
     if not final_payload.get("problems"):
-        heur = _apply_heuristics(ctx, [t for _, t in chunks])
-        if heur:
-            final_payload["problems"] = heur
+        texts: List[str] = [t for _, t in chunks]
+        if not texts and (snap.text or "").strip():
+            texts = [snap.text.strip()]
+        heur_problems = basic_problems(ctx, texts)
+        final_payload["problems"] = heur_problems or []
 
-    # «Живой» score: если LLM не дал валидного числа — считаем по проблемам
-    sc = final_payload.get("score", {}).get("score")
-    if not isinstance(sc, (int, float)):
-        sc = _heuristic_score(final_payload.get("problems") or [])
-        final_payload["score"] = {"score": sc}
+    # --- фоллбек рекомендаций (если пусто)
+    if not final_payload.get("recommendations"):
+        final_payload["recommendations"] = (
+            basic_recommendations(ctx, final_payload.get("problems") or []) or []
+        )
 
+    # запись в БД
     _write_results(snap, token=token, payload=final_payload)
-    log.warning(
-        "[WRITE] snapshot=%s problems=%d score=%s",
-        snap.id,
-        len(final_payload.get("problems") or []),
-        final_payload.get("score", {}).get("score"),
-    )
     return final_payload
