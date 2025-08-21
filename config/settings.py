@@ -216,3 +216,11 @@ CELERY_TASK_TIME_LIMIT = env.int(
     "CELERY_TASK_TIME_LIMIT", default=600
 )  # hard limit на задачу (сек)
 CELERY_TASK_SOFT_TIME_LIMIT = env.int("CELERY_TASK_SOFT_TIME_LIMIT", default=540)
+
+
+# OpenAI
+OPENAI_API_KEY = env("OPENAI_API_KEY", default="")
+OPENAI_BASE_URL = env("OPENAI_BASE_URL", default="https://api.openai.com/v1")
+OPENAI_MODEL = env("OPENAI_MODEL", default="gpt-4o-mini")
+OPENAI_TIMEOUT = env.int("OPENAI_TIMEOUT", default=30)
+OPENAI_RETRIES = env.int("OPENAI_RETRIES", default=2)
