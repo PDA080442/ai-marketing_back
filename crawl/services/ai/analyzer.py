@@ -78,7 +78,8 @@ class Accumulator:
         return {
             "problems": list(self.problems.values()),
             "recommendations": list(self.recos.values()),
-            "score": {"score": score if score is not None else 60.0},
+            # важное: не фиксируем 60 здесь — пусть будет None, а потом посчитаем эвристически
+            "score": {"score": score},
         }
 
 
@@ -105,16 +106,17 @@ def _all_chunks(snapshot: PageSnapshot) -> List[Tuple[int, str]]:
 
 def _call_model(messages: List[dict]) -> Dict[str, Any]:
     """
-    Безопасный вызов LLM: любые ошибки -> дефолтный пустой payload.
+    Безопасный вызов LLM: любые ошибки/429/кривой JSON -> пустой payload.
+    (Важно не возвращать здесь {score:60}, чтобы не «прибивать» среднее к 60.)
     """
     try:
-        return chat_json(
+        resp = chat_json(
             messages
         )  # ожидаем dict с keys: problems, recommendations, score
+        return resp if isinstance(resp, dict) else {}
     except Exception as e:
-        # сюда попадаем и при 429, и при плохом JSON
         log.warning("LLM error in _call_model: %s. Falling back to empty payload.", e)
-        return {"problems": [], "recommendations": [], "score": {"score": 60.0}}
+        return {}
 
 
 def _apply_heuristics(
@@ -125,11 +127,9 @@ def _apply_heuristics(
     """
     full_text = "\n".join(chunks_texts).strip()
     try:
-        probs = basic_problems(
-            ctx, [full_text]
-        )  # совместимо с сигнатурой basic_problems(ctx, chunks_texts)
+        # совместимо с сигнатурой basic_problems(ctx, chunks_texts)
+        probs = basic_problems(ctx, [full_text])
     except TypeError:
-        # если реализация basic_problems(ctx, text)
         try:
             probs = basic_problems(ctx, full_text)  # type: ignore[arg-type]
         except Exception:
@@ -154,6 +154,23 @@ def _apply_heuristics(
             }
         )
     return normed
+
+
+def _heuristic_score(problems: List[Dict[str, Any]]) -> int:
+    """
+    Простой эвристический скор от тяжести проблем.
+    Чем тяжелее и их больше — тем ниже балл.
+    """
+    weight = {"critical": 30, "high": 20, "medium": 10, "low": 5, "info": 0}
+    penalty = 0
+    for p in problems or []:
+        sev = str(p.get("severity", "medium")).lower()
+        occ = int(p.get("occurrences") or 1)
+        penalty += weight.get(sev, 10) * max(
+            1, min(occ, 5)
+        )  # ограничим вклад occurrence
+    score = max(0, min(100, 100 - penalty))
+    return int(score)
 
 
 # ---------------------------- write ----------------------------
@@ -224,6 +241,7 @@ def analyze_snapshot_full(
       - MAP по чанкам → REDUCE;
       - безопасный вызов LLM;
       - фоллбек-эвристики, если пусто;
+      - считаем «живой» score (а не 60 по умолчанию);
       - запись результатов.
     """
     snap = PageSnapshot.objects.select_related("job__scan").get(id=snapshot_id)
@@ -238,9 +256,7 @@ def analyze_snapshot_full(
     )
     if num == 0:
         PageTextChunk.objects.update_or_create(
-            snapshot=snap,
-            index=0,
-            defaults={"content": (snap.text or "").strip()},
+            snapshot=snap, index=0, defaults={"content": (snap.text or "").strip()}
         )
 
     ctx = _collect_site_ctx(snap)
@@ -263,6 +279,12 @@ def analyze_snapshot_full(
         heur = _apply_heuristics(ctx, [t for _, t in chunks])
         if heur:
             final_payload["problems"] = heur
+
+    # «Живой» score: если LLM не дал валидного числа — считаем по проблемам
+    sc = final_payload.get("score", {}).get("score")
+    if not isinstance(sc, (int, float)):
+        sc = _heuristic_score(final_payload.get("problems") or [])
+        final_payload["score"] = {"score": sc}
 
     _write_results(snap, token=token, payload=final_payload)
     log.warning(
