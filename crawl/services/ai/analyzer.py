@@ -160,14 +160,17 @@ def _apply_heuristics(
 
 
 @transaction.atomic
-def _write_results(snapshot: PageSnapshot, payload: Dict[str, Any]) -> None:
-    # Проблемы
+def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) -> None:
+    token_norm = (token or "").replace("-", "")
+
+    # Problems
     for p in payload.get("problems") or []:
         ext_id = (p.get("id") or _slug16(p.get("title", "") + p.get("category", "")))[
             :64
         ]
         Problem.objects.update_or_create(
             snapshot=snapshot,
+            token=token_norm,
             ext_id=ext_id,
             defaults={
                 "title": (p.get("title") or "")[:512],
@@ -180,13 +183,14 @@ def _write_results(snapshot: PageSnapshot, payload: Dict[str, Any]) -> None:
             },
         )
 
-    # Рекомендации
+    # Recommendations (не критично сейчас, но пусть пишутся)
     for r in payload.get("recommendations") or []:
         ext_id = (r.get("id") or _slug16(r.get("title", "") + r.get("category", "")))[
             :64
         ]
         Recommendation.objects.update_or_create(
             snapshot=snapshot,
+            token=token_norm,
             ext_id=ext_id,
             defaults={
                 "title": (r.get("title") or "")[:512],
@@ -199,14 +203,12 @@ def _write_results(snapshot: PageSnapshot, payload: Dict[str, Any]) -> None:
             },
         )
 
-    # Score
+    # Score (unique по snapshot)
     val = payload.get("score", {}).get("score")
     if isinstance(val, (int, float)):
         ProblemScore.objects.update_or_create(
             snapshot=snapshot,
-            defaults={
-                "score": int(val),
-            },
+            defaults={"token": token_norm, "score": int(val)},
         )
 
 
@@ -255,7 +257,6 @@ def analyze_snapshot_full(
         acc.add_items(payload)
 
     final_payload = acc.build()
-    _write_results(snap, payload=final_payload)
 
     # Если проблем нет — добавим эвристики (например, при 429)
     if not final_payload.get("problems"):
