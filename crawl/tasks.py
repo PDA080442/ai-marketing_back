@@ -1,4 +1,3 @@
-# crawl/tasks.py
 from __future__ import annotations
 
 import time
@@ -11,7 +10,7 @@ from django.utils import timezone
 from .models import CrawlJob, PageSnapshot
 from .services.user_agent import pick_user_agent
 from .services.render import render_page, RenderError
-from .services.metadata import extract_metadata  # <-- импорт
+from .services.metadata import extract_metadata
 
 
 @shared_task(bind=True, ignore_result=False)
