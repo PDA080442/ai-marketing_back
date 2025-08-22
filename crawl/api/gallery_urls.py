@@ -1,5 +1,6 @@
 from django.urls import path
-from .gallery_views import ScreenshotListView, ScreenshotDownloadView
+
+from .gallery_views import ScreenshotDownloadView, ScreenshotListView
 
 urlpatterns = [
     path("screenshot/", ScreenshotListView.as_view(), name="gallery-screenshot-list"),
