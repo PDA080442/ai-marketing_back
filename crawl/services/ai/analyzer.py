@@ -1,4 +1,3 @@
-# crawl/services/ai/analyzer.py
 from __future__ import annotations
 
 import re
@@ -21,26 +20,28 @@ from crawl.services.ai.mistral_client import chat_json
 from .heuristics import basic_problems, basic_recommendations
 
 
-# ---------------------------- utils ----------------------------
+# ============================================================================
+# Константы и преднастройки
+# ============================================================================
 
+# Порядок и веса важности проблем (используем и для дедупликации, и для штрафов)
+SEVERITY_ORDER = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+SEVERITY_PENALTY = {
+    "info": 1.0,
+    "low": 3.0,
+    "medium": 7.0,
+    "high": 12.0,
+    "critical": 20.0,
+}
 
-def _slug16(seed: str) -> str:
-    return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
+# Базовые параметры расчёта score (эвристика, когда LLM не дал результата)
+BASELINE_SCORE = 80.0
+DEFAULT_SCORE_IF_EMPTY = 60  # отдаём 60, если данных совсем нет
 
-
-def _safe_float(x: Any, default: float = 0.0) -> float:
-    try:
-        return float(x)
-    except Exception:
-        return default
-
-
-def _join_chunks_text(chunks: List[Tuple[int, str]]) -> str:
-    return "\n".join(t for _, t in chunks).strip()
-
-
-def _count_cta(text: str) -> int:
-    kws = [
+# Компилируем CTA-шаблоны один раз.
+CTA_PATTERNS = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in [
         r"\bget started\b",
         r"\bsign up\b",
         r"\bbuy now\b",
@@ -50,7 +51,7 @@ def _count_cta(text: str) -> int:
         r"\bcontact us\b",
         r"\badd to cart\b",
         r"\bsign in\b",
-        # ru
+        # RU
         r"\bзарегистрируй(тесь|ся)\b",
         r"\bоформить заказ\b",
         r"\bкупить\b",
@@ -58,46 +59,52 @@ def _count_cta(text: str) -> int:
         r"\bподписать(ся)?\b",
         r"\bузнать подробнее\b",
     ]
-    c = 0
-    low = text.lower()
-    for p in kws:
-        if re.search(p, low):
-            c += 1
-    return c
+)
+
+
+# ============================================================================
+# Утилиты
+# ============================================================================
+
+
+def _slug16(seed: str) -> str:
+    """Короткий стабильный идентификатор (исп. как внешний id)"""
+    return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
+
+
+def _safe_float(x: Any, default: float = 0.0) -> float:
+    """Надёжно приводим к float, не падая на мусоре"""
+    try:
+        return float(x)
+    except Exception:
+        return default
+
+
+def _count_cta(text: str) -> int:
+    """Подсчёт вхождений CTA по набору предкомпилированных регэкспов"""
+    return sum(1 for pat in CTA_PATTERNS if pat.search(text or ""))
 
 
 def _heuristic_score(
     ctx: Dict[str, Any], texts: List[str], problems: List[Dict[str, Any]]
 ) -> int:
     """
-    «Реалистичный» балл без LLM.
+    Эвристический скор страницы (fallback, когда у LLM нет валидного значения)
     Сигналы:
-      + мета (title/description/H1/H2)
+      + мета (title / description / H1 / H2)
       + CTA-ключи
       + длина контента
-      - штрафы за проблемы (severity * weight * occurrences)
+      − штрафы за обнаруженные проблемы (severity * weight * occurrences)
     """
     total_text = "\n".join(texts or []).strip()
     L = len(total_text)
 
-    # База
-    score = 80.0  # базовый «нормальный» уровень
+    score = BASELINE_SCORE
 
-    # Метаданные
-    if (ctx.get("title") or "").strip():
-        score += 4
-    else:
-        score -= 6
-
-    if (ctx.get("description") or "").strip():
-        score += 3
-    else:
-        score -= 3
-
-    if (ctx.get("h1") or "").strip():
-        score += 3
-    else:
-        score -= 5
+    # Метаданные - простые бинарные сигналы
+    score += 4 if (ctx.get("title") or "").strip() else -6
+    score += 3 if (ctx.get("description") or "").strip() else -3
+    score += 3 if (ctx.get("h1") or "").strip() else -5
 
     h2n = len(ctx.get("h2") or [])
     if h2n:
@@ -105,12 +112,7 @@ def _heuristic_score(
 
     # CTA
     cta_hits = _count_cta(total_text)
-    if cta_hits >= 2:
-        score += 4
-    elif cta_hits == 1:
-        score += 2
-    else:
-        score -= 4
+    score += 4 if cta_hits >= 2 else (2 if cta_hits == 1 else -4)
 
     # Длина контента
     if L < 300:
@@ -118,45 +120,56 @@ def _heuristic_score(
     elif L < 1000:
         score -= 6
     elif L > 5000:
-        score += 3  # много инфы — лёгкий плюс
+        score += 3  # большой объём - условный небольшой плюс
 
     # Штрафы за проблемы
-    sev_w = {"info": 1.0, "low": 3.0, "medium": 7.0, "high": 12.0, "critical": 20.0}
     penalty = 0.0
     for p in problems or []:
-        s = str(p.get("severity", "medium")).lower()
+        sev = str(p.get("severity", "medium")).lower()
         occ = int(p.get("occurrences") or 1)
-        penalty += sev_w.get(s, 6.0) * min(occ, 5)
-    # ограничим «ядовитость» штрафа
-    penalty = min(45.0, penalty * 1.0)
-    score -= penalty
+        penalty += SEVERITY_PENALTY.get(sev, SEVERITY_PENALTY["medium"]) * min(occ, 5)
 
-    # Нормировка
-    score = max(0.0, min(100.0, score))
+    # Ограничиваем ядовитость штрафа, нормируем итог
+    score = max(0.0, min(100.0, score - min(45.0, penalty)))
     return int(round(score))
+
+
+# ============================================================================
+# Аккумулятор результатов MAP→REDUCE
+# ============================================================================
 
 
 @dataclass
 class Accumulator:
+    """
+    Схлопывает (dedupe/merge) результаты по чанкам:
+        проблемы - по (title|category), берём большую severity
+        рекомендации - по (title|category), берём большее impact/effort
+        score - усредняем только валидные модельные значения (игнор дефолта 60)
+    """
+
     problems: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     recos: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     scores: List[float] = field(default_factory=list)
 
     def add_items(self, payload: Dict[str, Any]) -> None:
-        # problems
+        # Проблемы
         for p in payload.get("problems") or []:
             key = (p.get("title", "") + "|" + p.get("category", "")).lower().strip()
             cur = self.problems.get(key)
             if not cur:
                 self.problems[key] = p
             else:
-                order = ["info", "low", "medium", "high", "critical"]
-                if order.index(p.get("severity", "medium")) > order.index(
-                    cur.get("severity", "medium")
-                ):
+                cur_rank = SEVERITY_ORDER.get(
+                    str(cur.get("severity", "medium")).lower(), 2
+                )
+                new_rank = SEVERITY_ORDER.get(
+                    str(p.get("severity", "medium")).lower(), 2
+                )
+                if new_rank > cur_rank:  # берём более серьёзную проблему
                     self.problems[key] = p
 
-        # recommendations
+        # Рекомендации
         for r in payload.get("recommendations") or []:
             key = (r.get("title", "") + "|" + r.get("category", "")).lower().strip()
             cur = self.recos.get(key)
@@ -165,17 +178,16 @@ class Accumulator:
             else:
 
                 def ratio(x: Dict[str, Any]) -> float:
-                    imp = _safe_float(x.get("impact"), 0.0)
-                    eff = _safe_float(x.get("effort"), 0.5)
-                    return imp / max(eff, 0.001)
+                    return _safe_float(x.get("impact"), 0.0) / max(
+                        _safe_float(x.get("effort"), 0.5), 0.001
+                    )
 
                 if ratio(r) > ratio(cur):
                     self.recos[key] = r
 
-        # score — копим только когда он действительно пришёл от модели
+        # Score - копим только «настоящие» значения от модели
         sc = payload.get("score", {}).get("score")
-        if isinstance(sc, (int, float)) and sc != 60.0:
-            # 60 часто наш дефолт — не хотим усреднять его
+        if isinstance(sc, (int, float)) and sc != DEFAULT_SCORE_IF_EMPTY:
             self.scores.append(float(sc))
 
     def build(self) -> Dict[str, Any]:
@@ -183,11 +195,17 @@ class Accumulator:
         return {
             "problems": list(self.problems.values()),
             "recommendations": list(self.recos.values()),
-            "score": {"score": score},  # финальная нормализация ниже
+            "score": {"score": score},  # финальную подстановку сделаем позже
         }
 
 
+# ============================================================================
+# Извлечение контекста/текста + вызов модели
+# ============================================================================
+
+
 def _collect_site_ctx(snapshot: PageSnapshot) -> Dict[str, Any]:
+    """Извлекаем компактный контекст сайта из snapshot.meta"""
     meta = snapshot.meta or {}
     h2 = meta.get("h2") or []
     if isinstance(h2, str):
@@ -204,20 +222,26 @@ def _collect_site_ctx(snapshot: PageSnapshot) -> Dict[str, Any]:
 
 
 def _all_chunks(snapshot: PageSnapshot) -> List[Tuple[int, str]]:
+    """Возвращает пары (index, content) всех текстовых чанков снапшота по порядку"""
     qs = PageTextChunk.objects.filter(snapshot=snapshot).order_by("index")
     return [(c.index, c.content) for c in qs]
 
 
 def _call_model(messages: List[dict]) -> Dict[str, Any]:
-    # chat_json оборачивает запрос к OpenRouter (Mistral) и отдаёт JSON
+    """
+    Тонкая обёртка над клиентом: chat_json уже делает устойчивый разбор и возвращает словарь
+    """
     return chat_json(messages)
 
 
-# ---------------------------- write ----------------------------
+# ============================================================================
+# Запись результатов в БД
+# ============================================================================
 
 
 @transaction.atomic
 def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) -> None:
+    """Сохраняем Problems / Recommendations / Score для снапшота"""
     token_norm = (token or "").replace("-", "")
 
     # Problems
@@ -269,41 +293,45 @@ def _write_results(snapshot: PageSnapshot, token: str, payload: Dict[str, Any]) 
         )
 
 
-# ---------------------------- main ----------------------------
+# ============================================================================
+# Основной пайплайн анализа
+# ============================================================================
 
 
 def analyze_snapshot_full(
     snapshot_id: int, categories: List[str] | None = None
 ) -> Dict[str, Any]:
     """
-    Полный анализ снапшота:
-      - гарантируем чанки;
-      - MAP по чанкам → REDUCE;
-      - если LLM недоступен → используем эвристику проблем и считаем балл сами;
-      - запись результатов (token нормализуется при записи).
+    Полный анализ одного снапшота:
+      1) Гарантируем чанки (если пусто — создаём из snapshot.text)
+      2) MAP по чанкам: LLM получает заголовок и конкретный чанк
+      3) REDUCE: схлопываем проблемы/рекомендации + усредняем score
+      4) Фоллбеки: если LLM молчит -> базовые проблемы/рекомендации + эвристический score
+      5) Пишем всё в БД
     """
     snap = PageSnapshot.objects.select_related("job__scan").get(id=snapshot_id)
 
-    # Токен берём из Scan; фронт шлёт с дефисами, в БД пишем без дефисов.
+    # Токен берём из Scan; в БД храним без дефисов
     scan = getattr(snap.job, "scan", None)
     token = str(getattr(scan, "token", "") or "")
 
-    # Гарантируем чанки
+    # Шаг 1: гарантируем чанки
     num = ensure_chunks_for_snapshot(
         snap, max_tokens=1200, min_tokens=300, overlap_sentences=1
     )
     if num == 0:
+        # Fallback: один чанк из всего текста
         PageTextChunk.objects.update_or_create(
             snapshot=snap,
             index=0,
             defaults={"content": (snap.text or "").strip()},
         )
 
-    # Контекст + базовые сообщения
+    # Подготовка контекста и системного промпта
     ctx = _collect_site_ctx(snap)
     messages = build_header_message(ctx, categories=categories or CATEGORIES)
 
-    # MAP → REDUCE
+    # Шаг 2-3: MAP -> REDUCE
     acc = Accumulator()
     chunks = _all_chunks(snap)
     for i, text in chunks:
@@ -314,8 +342,7 @@ def analyze_snapshot_full(
             "score": {"score": None},
         }
 
-        # Если у ответа есть __debug со статусом != 200 (429, 5xx и т.п.) —
-        # не учитываем модельный score.
+        # Если в отладке видим ошибку ответа (429/5xx) - игнорируем модельный score
         dbg = payload.get("__debug", {})
         if isinstance(dbg, dict) and int(dbg.get("status") or 200) != 200:
             payload = dict(payload)
@@ -325,26 +352,26 @@ def analyze_snapshot_full(
 
     final_payload = acc.build()
 
-    # --- Фоллбек проблем (если пусто)
+    # Шаг 4a: фоллбек проблем - если пусто, применяем простые эвристики
     if not final_payload.get("problems"):
-        heur_problems = basic_problems(
-            ctx, [_t for _, _t in chunks] or (snap.text or "")
-        )
-        final_payload["problems"] = heur_problems
+        chunk_texts: List[str] = [t for _, t in chunks]
+        if not chunk_texts:
+            chunk_texts = [snap.text or ""]
+        final_payload["problems"] = basic_problems(ctx, chunk_texts)
 
-    # --- Фоллбек рекомендаций (если пусто)
+    # Шаг 4b: фоллбек рекомендаций - если пусто, строим из проблем/контекста
     if not final_payload.get("recommendations"):
         final_payload["recommendations"] = basic_recommendations(
             ctx, final_payload.get("problems") or []
         )
 
-    # --- Балл: если от модели не пришло ничего годного — считаем сами
+    # Шаг 4c: фоллбек score - если у модели нет валидного числа, считаем сами
     if not isinstance(final_payload.get("score", {}).get("score"), (int, float)):
-        texts = [t for _, t in chunks] or [(snap.text or "")]
+        texts_for_score = [t for _, t in chunks] or [snap.text or ""]
         final_payload["score"] = {
-            "score": _heuristic_score(ctx, texts, final_payload["problems"])
+            "score": _heuristic_score(ctx, texts_for_score, final_payload["problems"])
         }
 
-    # Запись в БД
+    # Шаг 5: запись в БД
     _write_results(snap, token=token, payload=final_payload)
     return final_payload
