@@ -3,22 +3,51 @@ from __future__ import annotations
 """
 Извлечение метаданных из HTML
 
-Функция верхнего уровня: extract_metadata(html: str) -> dict
-    Верхний уровень читабелен: парсит title → meta → links → чистит мусор
-    Каждый блок инкапсулирован в отдельной функции (простые unit-тесты писать легко)
-    Пустые и None-значения в финальном словаре удаляются
+Верхнеуровневая функция:
+    extract_metadata(html: str) -> dict
+
+Идея:
+    Код намеренно разбит на небольшие чистые функции (проще тестировать)
+    Каждая parse_* отвечает за свою семью метаданных
+    На выходе - компактный словарь без пустых и None-значений на верхнем уровне
+
+Возвращаемая структура (примерная):
+
+{
+  "title": "...",
+  "description": "...",
+  "keywords": "...",
+  "robots": "...",
+  "viewport": "...",
+  "author": "...",
+  "generator": "...",
+  "og": { "title": "...", "image": "...", ... },
+  "twitter": { "card": "...", "site": "...", ... },
+  "ms": { "msapplication-TileColor": "...", ... },
+  "apple": { "apple-mobile-web-app-capable": "...", ... },
+  "links": {
+    "canonical": "https://...",
+    "alternate": { "en": "https://...", "fr": "https://..." },
+    "icon": "https://...",
+    "manifest": "https://...",
+    "search": "https://..."
+  }
+}
 """
 
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import Any, Dict, Optional
 
 from bs4 import BeautifulSoup, Tag
 
 
-# Утилиты
+# --------------------------- Утилиты -----------------------------------------
 
 
 def _norm(s: Optional[str]) -> Optional[str]:
-    """Нормализует пробелы и обрезает строку. Пуcтая строка → None"""
+    """
+    Нормализует пробелы и обрезает строку
+    Пустая строка -> None (чтобы не тащить пустые значения в результат)
+    """
     if s is None:
         return None
     stripped = " ".join(s.split())
@@ -27,31 +56,37 @@ def _norm(s: Optional[str]) -> Optional[str]:
 
 def _clean_empty(d: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Удаляет из словаря:
+    Удаляет из словаря верхнего уровня:
         пары с None
         пустые словари {}
         пустые строки ""
+    (Вложенные структуры не чистим - это задача вызывающего кода, если потребуется)
     """
     return {k: v for k, v in d.items() if v not in (None, "", {})}
 
 
 def _lower(v: Optional[str]) -> Optional[str]:
+    """Безопасно приводит строку к нижнему регистру (или возвращает как есть)"""
     return v.lower() if isinstance(v, str) else v
 
 
 def _ensure_subdict(root: Dict[str, Any], key: str) -> Dict[str, Any]:
-    """Гарантирует, что root[key] — словарь, и возвращает его"""
+    """
+    Гарантирует, что root[key] - словарь, и возвращает его
+    Оставлено на случай расширений; в текущем модуле не используется напрямую
+    """
     if key not in root or not isinstance(root[key], dict):
         root[key] = {}
     return root[key]
 
 
-# Парсеры блоков
+# ------------------------- Парсеры блоков ------------------------------------
 
 
 def parse_title(soup: BeautifulSoup) -> Dict[str, Any]:
-    """Достаёт <title>"""
+    """Возвращает {'title': '<текст title>'} или {} при отсутствии."""
     title = None
+    # BeautifulSoup может вернуть NavigableString - _norm всё аккуратно приведёт
     if soup.title and soup.title.string:
         title = _norm(soup.title.string)
     return _clean_empty({"title": title})
@@ -59,8 +94,10 @@ def parse_title(soup: BeautifulSoup) -> Dict[str, Any]:
 
 def parse_meta_basic(soup: BeautifulSoup) -> Dict[str, Any]:
     """
-    Базовые meta по name: description/keywords/robots/viewport/author/generator
-    Также складывает http-equiv → плоскими полями
+    Базовые meta по name:
+        description / keywords / robots / viewport / author / generator
+    Также складывает http-equiv -> плоскими ключами на верхний уровень
+    (например, 'refresh', 'content-type', ... если заданы)
     """
     out: Dict[str, Any] = {
         "description": None,
@@ -76,24 +113,26 @@ def parse_meta_basic(soup: BeautifulSoup) -> Dict[str, Any]:
             continue
 
         name = _lower(tag.get("name"))
-        prop = _lower(tag.get("property"))  # пригодится OG в другом парсере
         content = _norm(tag.get("content"))
         http_equiv = _lower(tag.get("http-equiv"))
 
         if content:
-            # name-based базовые
+            # name-based базовые (перечень выше)
             if name in out:
                 out[name] = content
 
-            # http-equiv (charset, refresh, content-type и т.д.)
+            # http-equiv — кладём как плоский ключ (если хочется - можно фильтровать)
             if http_equiv:
-                out[http_equiv] = content  # кладёт плоским ключом
+                out[http_equiv] = content
 
     return _clean_empty(out)
 
 
 def parse_meta_og(soup: BeautifulSoup) -> Dict[str, Any]:
-    """OpenGraph: property='og:*' → data['og'][<key>] = content"""
+    """
+    OpenGraph: <meta property="og:*" content="...">
+    -> {"og": { "<key>": "<content>", ... }}
+    """
     og: Dict[str, Any] = {}
     for tag in soup.find_all("meta"):
         if not isinstance(tag, Tag):
@@ -109,7 +148,10 @@ def parse_meta_og(soup: BeautifulSoup) -> Dict[str, Any]:
 
 
 def parse_meta_twitter(soup: BeautifulSoup) -> Dict[str, Any]:
-    """Twitter Card: name='twitter:*' → data['twitter'][<key>] = content"""
+    """
+    Twitter Card: <meta name="twitter:*" content="...">
+    -> {"twitter": { "<key>": "<content>", ... }}
+    """
     tw: Dict[str, Any] = {}
     for tag in soup.find_all("meta"):
         if not isinstance(tag, Tag):
@@ -126,7 +168,9 @@ def parse_meta_twitter(soup: BeautifulSoup) -> Dict[str, Any]:
 
 def parse_meta_ms_apple(soup: BeautifulSoup) -> Dict[str, Any]:
     """
-    Microsoft плитки и Apple-мета
+    Microsoft и Apple-мета:
+        msapplication-* / application-name -> в группу "ms"
+        apple-* -> в группу "apple"
     """
     ms: Dict[str, Any] = {}
     apple: Dict[str, Any] = {}
@@ -154,12 +198,22 @@ def parse_meta_ms_apple(soup: BeautifulSoup) -> Dict[str, Any]:
 
 def parse_links(soup: BeautifulSoup) -> Dict[str, Any]:
     """
-    <link>:
-      - rel=canonical → links['canonical'] = href
-      - rel=alternate + hreflang → links['alternate'][lang] = href
-      - rel=icon/shortcut icon → links['icon'] = href
-      - rel=manifest → links['manifest'] = href
-      - rel=search + type=application/opensearchdescription+xml → links['search'] = href
+    Разбор <link>:
+
+      - rel=canonical
+            links['canonical'] = href
+
+      - rel=alternate + hreflang
+            links['alternate'][<lang>] = href
+
+      - rel=icon / (исторически) "shortcut icon"
+            links['icon'] = href
+
+      - rel=manifest
+            links['manifest'] = href
+
+      - rel=search + type=application/opensearchdescription+xml
+            links['search'] = href
     """
     links: Dict[str, Any] = {}
 
@@ -167,6 +221,7 @@ def parse_links(soup: BeautifulSoup) -> Dict[str, Any]:
         if not isinstance(link, Tag):
             continue
 
+        # BeautifulSoup обычно даёт list токенов rel (['shortcut', 'icon'])
         rels = [_lower(r) for r in (link.get("rel") or [])]
         href = _norm(link.get("href"))
         if not href:
@@ -175,14 +230,13 @@ def parse_links(soup: BeautifulSoup) -> Dict[str, Any]:
         if "canonical" in rels:
             links["canonical"] = href
 
-        # hreflang-версии
         if "alternate" in rels:
             lang = _lower(link.get("hreflang"))
             if lang:
                 links.setdefault("alternate", {})[lang] = href
 
-        if "icon" in rels or "shortcut icon" in rels:
-            # если несколько <link rel=icon>, последнее перезапишет
+        # 'shortcut icon' у BS4 будет как ['shortcut', 'icon'], этого достаточно
+        if "icon" in rels:
             links["icon"] = href
 
         if "manifest" in rels:
@@ -197,13 +251,14 @@ def parse_links(soup: BeautifulSoup) -> Dict[str, Any]:
     return {"links": links} if links else {}
 
 
-# Входная точка
+# ------------------------- Входная точка -------------------------------------
 
 
 def extract_metadata(html: str) -> Dict[str, Any]:
     """
-    Верхнеуровневая функция: парсит HTML и возвращает структурированный словарь
-    Порядок сборки важен только для читаемости
+    Парсит HTML и возвращает структурированный словарь метаданных
+    Делается несколько проходов по документу (по семействам мета) сознательно:
+        это улучшает читаемость/тестируемость, а стоимость парсинга <head> невысока относительно остального пайплайна
     """
     soup = BeautifulSoup(html or "", "html.parser")
 
@@ -218,5 +273,5 @@ def extract_metadata(html: str) -> Dict[str, Any]:
     # 3) Ссылки
     result.update(parse_links(soup))
 
-    # Финальная очистка мусора на верхнем уровне
+    # Финальная зачистка мусора только на верхнем уровне
     return _clean_empty(result)

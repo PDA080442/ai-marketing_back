@@ -1,4 +1,3 @@
-# crawl/services/text/chunk_store.py
 from __future__ import annotations
 from typing import Optional
 from django.db import transaction
@@ -15,8 +14,8 @@ def ensure_chunks_for_snapshot(
     replace_existing: bool = True,
 ) -> int:
     """
-    Создаёт чанки для snapshot.text.
-    Возвращает число чанков.
+    Создаёт чанки для snapshot.text
+    Возвращает число чанков
     """
     if not snapshot or not (snapshot.text or "").strip():
         return 0
