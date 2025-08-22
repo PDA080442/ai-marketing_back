@@ -18,7 +18,7 @@ from .panel_serializers import (
 
 
 @extend_schema(
-    tags=["Панель"],
+    tags=["Panel"],
     summary="Метаданные страницы",
     description=(
         "Возвращает список метаданных (объединение распарсенного `ps.meta` и добора из `<head>`). "
@@ -53,7 +53,7 @@ class MetadataView(APIView):
 
 
 @extend_schema(
-    tags=["Панель"],
+    tags=["Panel"],
     summary="DOM-дерево страницы",
     description=(
         "Возвращает облегчённое DOM-дерево для превью. "
@@ -90,7 +90,7 @@ class DomView(APIView):
 
 
 @extend_schema(
-    tags=["Панель"],
+    tags=["Panel"],
     summary="Текстовые фрагменты страницы",
     description=(
         "Возвращает очищённый и разбитый на читаемые фрагменты текст страницы. "

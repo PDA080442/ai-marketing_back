@@ -28,7 +28,7 @@ from .serializers import (
 
 
 @extend_schema(
-    tags=["Ввод"],
+    tags=["Input"],
     summary="Принять список URL и поставить задачи в очередь",
     description=(
         "Принимает массив URL'ов, валидирует и нормализует их, создаёт задания "
@@ -109,7 +109,7 @@ class InputUrlsCreateView(APIView):
 
 
 @extend_schema(
-    tags=["Очередь"],
+    tags=["Queue"],
     summary="Список заданий батча по токену",
     description=(
         "Возвращает список заданий для указанного токена батча. "
@@ -189,7 +189,7 @@ class QueueLinkListView(APIView):
 
 
 @extend_schema(
-    tags=["Очередь"],
+    tags=["Queue"],
     summary="Удалить одно задание очереди по ID",
     description=(
         "Удаляет одно задание в рамках батча, идентифицированного `token`. "

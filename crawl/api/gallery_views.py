@@ -18,7 +18,7 @@ from .gallery_serializers import (
 
 
 @extend_schema(
-    tags=["Галерея"],
+    tags=["Gallery"],
     summary="Список скриншотов страниц",
     description=(
         "Возвращает список доступных скриншотов с метаданными.\n\n"
@@ -64,7 +64,7 @@ class ScreenshotListView(APIView):
 
 
 @extend_schema(
-    tags=["Галерея"],
+    tags=["Gallery"],
     summary="Скачать скриншот по ID",
     description=(
         "Возвращает JSON с полем `url` (абсолютная ссылка на файл в MEDIA) "

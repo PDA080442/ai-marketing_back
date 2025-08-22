@@ -41,7 +41,7 @@ from .serializers import (
 
 class PanelTextView(APIView):
     @extend_schema(
-        tags=["Панель"],
+        tags=["Panel"],
         summary="Текстовые фрагменты страницы (панель)",
         description=(
             "Возвращает очищённый текст, разбитый на читаемые фрагменты. "
@@ -84,7 +84,7 @@ class PanelTextView(APIView):
 
 
 @extend_schema(
-    tags=["Проблемы"],
+    tags=["Problems"],
     summary="Список проблем",
     description=(
         "Возвращает проблемы, найденные анализом. Можно фильтровать:\n"
@@ -136,7 +136,7 @@ class ProblemListView(ListAPIView):
 
 class ProblemScoreView(APIView):
     @extend_schema(
-        tags=["Проблемы"],
+        tags=["Problems"],
         summary="Сводный Score",
         description=(
             "Возвращает средний Score по выборке:\n"
@@ -193,7 +193,7 @@ class ProblemScoreView(APIView):
 
 
 @extend_schema(
-    tags=["Рекомендации"],
+    tags=["Recomendations"],
     summary="Список рекомендаций",
     description=(
         "Возвращает рекомендации, сформированные анализом. "
@@ -225,7 +225,7 @@ class RecommendationListView(ListAPIView):
 
 
 @extend_schema(
-    tags=["Проблемы", "Рекомендации"],
+    tags=["Problems", "Recomendations"],
     summary="Analyze NOW (debug)",
     description=(
         "Ручной запуск анализа для отладки. Источник выбирается по приоритету:\n"
