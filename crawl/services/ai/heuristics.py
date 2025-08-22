@@ -1,6 +1,21 @@
-# crawl/services/ai/heuristics.py
+"""
+Эвристики для случаев, когда LLM дал пустой/ошибочный ответ
+или когда нужно быстро подлить базовые проблемы/рекомендации
+
+Важно:
+    Не меняем внешний контракт функций
+    Все структуры данных нормализованы под сериализацию в БД (ограничения длин и т.п.)
+"""
+
 from __future__ import annotations
-from typing import Dict, List, Sequence
+
+from typing import Any, Dict, List, Sequence
+from collections import defaultdict
+
+
+# ============================================================================
+# Вспомогательные конструкторы/константы
+# ============================================================================
 
 
 def _mk_problem(
@@ -12,43 +27,78 @@ def _mk_problem(
     excerpt: str = "",
     selector: str = "",
     occurrences: int = 1,
-) -> Dict:
+) -> Dict[str, Any]:
+    """
+    Унифицированный конструктор проблемы с обрезанием полей до безопасных длин
+    """
     return {
         "id": pid[:64],
         "title": title[:512],
         "details": details,
         "category": category,
         "severity": severity,
-        "excerpt": excerpt[:500],
+        "excerpt": (excerpt or "")[:500],
         "selector": selector,
-        "occurrences": occurrences,
+        "occurrences": int(occurrences or 1),
     }
 
 
-_CF_MARKERS = (
+# Признаки защитной страницы вместо нормального HTML (Cloudflare и т.п.)
+_CF_MARKERS: tuple[str, ...] = (
     "Verifying you are human",
     "review the security of your connection",
     "Cloudflare",
 )
 
+# Набор простых CTA-маркеров, по которым проверяем отсутствие явной кнопки/призыва
+_CTA_KWS: tuple[str, ...] = (
+    "sign up",
+    "sign in",
+    "start",
+    "get started",
+    "buy",
+    "add to cart",
+    "subscribe",
+    "try",
+    "create account",
+    "start exploring",
+)
 
-def basic_problems(ctx: Dict, full_text_or_chunks: str | Sequence[str]) -> List[Dict]:
+# Типовой слабый заголовок страницы
+_GENERIC_TITLES = {"example domain", "home", "index"}
+
+
+# ============================================================================
+# ПРОБЛЕМЫ (эвристики)
+# ============================================================================
+
+
+def basic_problems(
+    ctx: Dict[str, Any], full_text_or_chunks: str | Sequence[str]
+) -> List[Dict[str, Any]]:
     """
-    Минимальный набор проблем, чтобы фронт не видел пустоту.
-    Принимает либо строку (весь текст), либо список чанков.
+    Минимальный набор проблем, чтобы фронт не видел пустоту
+    Принимает либо строку (весь текст), либо список чанков
+
+    Возвращает список нормализованных проблем
     """
+    # Собираем цельный текст
     if isinstance(full_text_or_chunks, (list, tuple)):
-        full = "\n".join([x for x in full_text_or_chunks if x]).strip()
+        full = "\n".join(x for x in full_text_or_chunks if x).strip()
     else:
         full = (full_text_or_chunks or "").strip()
 
-    probs: List[Dict] = []
+    probs: List[Dict[str, Any]] = []
 
-    title = (ctx.get("title") or "") if isinstance(ctx, dict) else ""
-    desc = ctx.get("description") or ""
-    h1 = ctx.get("h1") or ""
+    # Безопасно достаём ключи из контекста
+    if isinstance(ctx, dict):
+        title = (ctx.get("title") or "").strip()
+        desc = (ctx.get("description") or "").strip()
+        h1 = (ctx.get("h1") or "").strip()
+    else:
+        title = desc = h1 = ""
 
-    # 0) Страница пустая/очень короткая → плохой контент
+    # 0) Страница пустая/короткая
     if len(full) < 100:
         probs.append(
             _mk_problem(
@@ -61,7 +111,7 @@ def basic_problems(ctx: Dict, full_text_or_chunks: str | Sequence[str]) -> List[
             )
         )
 
-    # 1) Cloudflare / bot-check → нет нормального HTML
+    # 1) Cloudflare / bot-check
     if any(m in full for m in _CF_MARKERS):
         probs.append(
             _mk_problem(
@@ -74,22 +124,9 @@ def basic_problems(ctx: Dict, full_text_or_chunks: str | Sequence[str]) -> List[
             )
         )
 
-    # 2) Нет явного CTA (простая эвристика по ключевым словам)
-    has_cta_kw = any(
-        k in full.lower()
-        for k in [
-            "sign up",
-            "sign in",
-            "start",
-            "get started",
-            "buy",
-            "add to cart",
-            "subscribe",
-            "try",
-            "create account",
-            "start exploring",
-        ]
-    )
+    # 2) Нет явного CTA
+    full_low = full.lower()
+    has_cta_kw = any(k in full_low for k in _CTA_KWS)
     if not has_cta_kw and len(full) >= 100:
         probs.append(
             _mk_problem(
@@ -101,8 +138,8 @@ def basic_problems(ctx: Dict, full_text_or_chunks: str | Sequence[str]) -> List[
             )
         )
 
-    # 3) Тайтл/описание: пусто/шаблонно
-    if not title or title.strip().lower() in {"example domain", "home", "index"}:
+    # 3) Слабые метаданные (title/description)
+    if not title or title.lower() in _GENERIC_TITLES:
         probs.append(
             _mk_problem(
                 "weak-title",
@@ -110,7 +147,7 @@ def basic_problems(ctx: Dict, full_text_or_chunks: str | Sequence[str]) -> List[
                 "Meta title is empty or too generic. Use a descriptive, benefit-led title.",
                 "SEO",
                 "medium",
-                excerpt=title or "",
+                excerpt=title,
             )
         )
 
@@ -137,19 +174,27 @@ def basic_problems(ctx: Dict, full_text_or_chunks: str | Sequence[str]) -> List[
             )
         )
 
-    # Уберём дубликаты по (title|category)
-    uniq = {}
+    # Дедуп по (title|category), чтобы не плодить похожие карточки
+    seen: set[str] = set()
+    uniq: List[Dict[str, Any]] = []
     for p in probs:
-        key = p["title"].lower().strip() + "|" + p["category"].lower().strip()
-        if key not in uniq:
-            uniq[key] = p
-    return list(uniq.values())
+        key = f"{p['title'].lower().strip()}|{p['category'].lower().strip()}"
+        if key not in seen:
+            seen.add(key)
+            uniq.append(p)
+    return uniq
 
 
-# -------------------- РЕКОМЕНДАЦИИ (эвристики) --------------------
+# ============================================================================
+# РЕКОМЕНДАЦИИ (эвристики)
+# ============================================================================
 
 
 def _prio_from_sev(sev: str) -> str:
+    """
+    Маппинг severity → priority (строкой).
+    Стараемся сохранять семантику «как есть».
+    """
     m = {
         "critical": "critical",
         "high": "high",
@@ -161,17 +206,20 @@ def _prio_from_sev(sev: str) -> str:
 
 
 def _impact_from_sev(sev: str) -> float:
+    """Грубая оценка impact по severity (0.2..1.0)"""
     m = {"critical": 1.0, "high": 0.8, "medium": 0.6, "low": 0.4, "info": 0.2}
     return float(m.get((sev or "medium").lower(), 0.6))
 
 
-def basic_recommendations(ctx: Dict, problems: List[Dict]) -> List[Dict]:
+def basic_recommendations(
+    ctx: Dict[str, Any], problems: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
     """
-    Строим понятные, «действуем-сегодня» рекомендации из проблем.
-    Выдаём нормализованную схему рекомендаций:
-    { id, title, details, category, priority, impact, effort, excerpt }
+    Быстро строим понятные «с чего начать» рекомендации на базе проблем
+    Схема рекомендации:
+        { id, title, details, category, priority, impact, effort, excerpt }
     """
-    recs: List[Dict] = []
+    recs: List[Dict[str, Any]] = []
 
     def add(
         pid: str,
@@ -181,7 +229,7 @@ def basic_recommendations(ctx: Dict, problems: List[Dict]) -> List[Dict]:
         sev: str,
         effort: str = "low",
         excerpt: str = "",
-    ):
+    ) -> None:
         recs.append(
             {
                 "id": pid[:64],
@@ -190,15 +238,15 @@ def basic_recommendations(ctx: Dict, problems: List[Dict]) -> List[Dict]:
                 "category": category,
                 "priority": _prio_from_sev(sev),
                 "impact": _impact_from_sev(sev),
-                "effort": effort,  # строка; в БД мы храним как str
+                "effort": effort,  # строка (в модели — тоже str)
                 "excerpt": (excerpt or "")[:500],
             }
         )
 
-    by_cat = {}
+    # Группируем проблемы по категориям для простых «одна ключевая рекомендация на категорию»
+    by_cat: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for p in problems or []:
-        cat = (p.get("category") or "").strip() or "CRO"
-        by_cat.setdefault(cat, []).append(p)
+        by_cat[(p.get("category") or "CRO").strip() or "CRO"].append(p)
 
     # CTA
     for p in by_cat.get("CTA", []):
@@ -211,7 +259,7 @@ def basic_recommendations(ctx: Dict, problems: List[Dict]) -> List[Dict]:
             effort="low",
             excerpt=p.get("excerpt") or "",
         )
-        break
+        break  # одной рекомендации по категории достаточно
 
     # Headings
     for p in by_cat.get("Headings", []):
@@ -288,10 +336,12 @@ def basic_recommendations(ctx: Dict, problems: List[Dict]) -> List[Dict]:
         effort="low",
     )
 
-    # Уникализация по (title|category)
-    uniq = {}
+    # Дедуп по (title|category)
+    seen: set[str] = set()
+    uniq: List[Dict[str, Any]] = []
     for r in recs:
-        key = r["title"].lower().strip() + "|" + r["category"].lower().strip()
-        if key not in uniq:
-            uniq[key] = r
-    return list(uniq.values())
+        key = f"{r['title'].lower().strip()}|{r['category'].lower().strip()}"
+        if key not in seen:
+            seen.add(key)
+            uniq.append(r)
+    return uniq
