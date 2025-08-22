@@ -206,16 +206,34 @@ CORS_ALLOW_HEADERS = (
     "x-requested-with",
 )
 
-# Celery / Redis
-CELERY_BROKER_URL = env("CELERY_BROKER_URL", default="redis://redis:6379/0")
-CELERY_RESULT_BACKEND = env("CELERY_RESULT_BACKEND", default="redis://redis:6379/1")
-CELERY_TASK_ALWAYS_EAGER = env.bool(
-    "CELERY_TASK_ALWAYS_EAGER", default=False
-)  # для локального sync-режима, если нужно
-CELERY_TASK_TIME_LIMIT = env.int(
-    "CELERY_TASK_TIME_LIMIT", default=600
-)  # hard limit на задачу (сек)
+# --- Celery / Redis ----------------------------------------------------------
+# Если задан REDIS_URL (или RENDER_INTERNAL_REDIS_URL), используем его как базу
+REDIS_URL = env("REDIS_URL", default=env("RENDER_INTERNAL_REDIS_URL", default=""))
+
+CELERY_BROKER_URL = env(
+    "CELERY_BROKER_URL",
+    default=(REDIS_URL.rstrip("/") + "/0") if REDIS_URL else "redis://redis:6379/0",
+)
+CELERY_RESULT_BACKEND = env(
+    "CELERY_RESULT_BACKEND",
+    default=(REDIS_URL.rstrip("/") + "/1") if REDIS_URL else "redis://redis:6379/1",
+)
+
+# ВАЖНО: именно булево, чтобы строка "0" не считалась True
+CELERY_TASK_ALWAYS_EAGER = env.bool("CELERY_TASK_ALWAYS_EAGER", default=False)
+
+CELERY_TASK_TIME_LIMIT = env.int("CELERY_TASK_TIME_LIMIT", default=600)
 CELERY_TASK_SOFT_TIME_LIMIT = env.int("CELERY_TASK_SOFT_TIME_LIMIT", default=540)
+
+# --- Проксирование/CSRF для Render ------------------------------------------
+# Чтобы POSTы с фронта проходили корректно за CDN/прокси
+CSRF_TRUSTED_ORIGINS = [
+    "https://ai-marketing-0od9.onrender.com/",
+    # добавь домен фронта, если не включен CORS_ALLOW_ALL:
+    # "https://your-frontend.example",
+]
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+USE_X_FORWARDED_HOST = True
 
 
 # OpenAI
