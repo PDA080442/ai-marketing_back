@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from uuid import UUID
 from django.shortcuts import get_object_or_404
-from django.db import transaction
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -21,17 +19,21 @@ from .serializers import (
     CreateJobsResponseSerializer,
     QueueListResponseSerializer,
     QueueTokenQuerySerializer,
-    QueueListResponseSerializer,
     QueueDeleteSerializer,
+    CreateJobsOrchestrator,
 )
 
 
+# ─────────────────────────────── Input ──────────────────────────────────────
+
+
 @extend_schema(
-    tags=["Input"],
-    summary="Submit URLs and enqueue crawl jobs",
+    tags=["Ввод"],
+    summary="Принять список URL и поставить задачи в очередь",
     description=(
-        "Accepts an array of URLs, validates & normalizes them, creates crawl jobs with status 'queued', "
-        "enqueues background processing via Celery, and returns a batch token along with created/invalid lists."
+        "Принимает массив URL'ов, валидирует и нормализует их, создаёт задания "
+        "со статусом 'queued', ставит их в Celery и возвращает токен батча вместе "
+        "со списком созданных и отклонённых адресов."
     ),
     request=InputUrlsSerializer,
     responses={
@@ -40,7 +42,7 @@ from .serializers import (
     },
     examples=[
         OpenApiExample(
-            "Request example",
+            "Пример запроса",
             value={
                 "url": [
                     "example.com",
@@ -52,7 +54,7 @@ from .serializers import (
             request_only=True,
         ),
         OpenApiExample(
-            "Response example (201)",
+            "Пример ответа (201)",
             value={
                 "token": "a3c1c5a7-5f0c-4f5c-9d7e-7f1e1b1fd3a4",
                 "created": [
@@ -75,14 +77,11 @@ from .serializers import (
 class InputUrlsCreateView(APIView):
     """
     POST /input/urls/
-    Принимает массив URL'ов, валидирует/нормализует, создаёт CrawlJob со статусом 'queued',
-    группируя их в Scan с уникальным token. Возвращает token + created + invalid.
+    Тонкая вьюха: вся логика создания батча и постановки в Celery — в CreateJobsOrchestrator
     """
 
     def post(self, request, *args, **kwargs):
-        from .tasks import process_crawl_job
-
-        # 1) Валидирует вход
+        # 1) Валидируем входные URL'ы
         inp = InputUrlsSerializer(data=request.data)
         inp.is_valid(raise_exception=True)
         valid = inp.validated_data["valid"]
@@ -94,57 +93,43 @@ class InputUrlsCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # 2) Создаёт партию (Scan) и джобы в транзакции
-        with transaction.atomic():
-            scan = Scan.objects.create(
-                title="Input batch"
-            )  # token генерится автоматически
-            jobs_to_create = [
-                CrawlJob(scan=scan, url=item["normalized"]) for item in valid
-            ]
-            created_jobs = CrawlJob.objects.bulk_create(jobs_to_create)
+        # 2) Оркестратор создаёт Scan + CrawlJob и ставит задачи в Celery
+        orchestrator = CreateJobsOrchestrator(data={"valid": valid, "invalid": invalid})
+        orchestrator.is_valid(raise_exception=True)
+        payload = orchestrator.save()
 
-            # Сразу ставит каждую задачу в очередь Celery
-            for job in created_jobs:
-                async_res = process_crawl_job.delay(
-                    job.id
-                )  # отправляет в Redis брокеру
-                job.celery_task_id = async_res.id  # сохраняет ID задачи
-                job.save(update_fields=["celery_task_id"])
-
-        # 3) Сериализует ответ c token
-        payload = {
-            "token": str(scan.token),
-            "created": CreatedJobSerializer(created_jobs, many=True).data,
-            "invalid": invalid,
-        }
+        # 3) Страхуем схему итогового ответа (на случай будущих изменений)
         out = CreateJobsResponseSerializer(data=payload)
-        out.is_valid(raise_exception=True)  # страховка схемы
+        out.is_valid(raise_exception=True)
 
         return Response(out.validated_data, status=status.HTTP_201_CREATED)
 
 
+# ─────────────────────────────── Queue: list ────────────────────────────────
+
+
 @extend_schema(
-    tags=["Queue"],
-    summary="List queue items by batch token",
+    tags=["Очередь"],
+    summary="Список заданий батча по токену",
     description=(
-        "Returns the list of queue items for the given batch token. "
-        "Maps DB statuses (queued/running/done/error) to UI statuses (queued/processing/done). "
-        "Supports both `/queue/link?token=<uuid>` and `/queue/link/?token=<uuid>`."
+        "Возвращает список заданий для указанного токена батча. "
+        "Маппит статусы БД (queued/running/done/error) в статусы UI "
+        "(queued/processing/done). Поддерживает формы "
+        "`/queue/link?token=<uuid>` и `/queue/link/?token=<uuid>`."
     ),
     parameters=[
         OpenApiParameter(
             name="token",
             type=OpenApiTypes.UUID,
             location=OpenApiParameter.QUERY,
-            description="Batch token returned from POST /input/urls/",
+            description="Токен батча, полученный из POST /input/urls/",
             required=True,
         ),
     ],
     responses={200: QueueListResponseSerializer, 400: OpenApiTypes.OBJECT},
     examples=[
         OpenApiExample(
-            "Queue list example",
+            "Пример списка очереди",
             value={
                 "items": [
                     {
@@ -171,11 +156,11 @@ class InputUrlsCreateView(APIView):
 class QueueLinkListView(APIView):
     """
     GET /queue/link?token=<uuid>
-    Отдаёт список {id, url, progress:{status}} для батча по token
+    Получает батч по токену и отдаёт сериализованный список заданий
     """
 
     def get(self, request, *args, **kwargs):
-        # 1) валидирует токен через сериализатор
+        # 1) Валидируем токен через сериализатор
         token_str = request.query_params.get("token")
         # (совместимость с формой /queue/link?<uuid>)
         if not token_str:
@@ -187,7 +172,7 @@ class QueueLinkListView(APIView):
         qser.is_valid(raise_exception=True)
         token = qser.validated_data["token"]
 
-        # 2) берёт батч и его задания
+        # 2) Берём батч и его задания
         scan = get_object_or_404(Scan, token=token)
         jobs = (
             CrawlJob.objects.filter(scan=scan)
@@ -195,40 +180,28 @@ class QueueLinkListView(APIView):
             .only("id", "url", "status")
         )
 
-        # 3) маппит статусы БД -> статусы фронта
-        def to_front_status(db_status: str) -> str:
-            if db_status == "running":
-                return "processing"
-            if db_status in ("done", "error"):
-                return "done"
-            return "queued"
-
-        items = [
-            {
-                "id": j.id,
-                "url": j.url,
-                "progress": {"status": to_front_status(j.status)},
-            }
-            for j in jobs
-        ]
-
-        out = QueueListResponseSerializer({"items": items})
+        # 3) Формируем ответ через сериализатор (маппинг статусов теперь внутри сериализатора)
+        out = QueueListResponseSerializer.from_jobs(jobs)
         return Response(out.data, status=status.HTTP_200_OK)
 
 
+# ─────────────────────────────── Queue: delete ──────────────────────────────
+
+
 @extend_schema(
-    tags=["Queue"],
-    summary="Delete a single queue item by ID",
+    tags=["Очередь"],
+    summary="Удалить одно задание очереди по ID",
     description=(
-        "Deletes a single queue item within the batch identified by `token`. "
-        "Best-effort Celery revoke is attempted when the job is still queued/processing."
+        "Удаляет одно задание в рамках батча, идентифицированного `token`. "
+        "При необходимости выполняется best-effort отмена Celery-задачи, если она ещё "
+        "в очереди или выполняется."
     ),
     parameters=[
         OpenApiParameter(
             name="token",
             type=OpenApiTypes.UUID,
             location=OpenApiParameter.QUERY,
-            description="Batch token returned from POST /input/urls/",
+            description="Токен батча из POST /input/urls/",
             required=True,
         ),
     ],
@@ -239,7 +212,7 @@ class QueueLinkListView(APIView):
     },
     examples=[
         OpenApiExample(
-            "Delete response example",
+            "Пример ответа на удаление",
             value={"deleted": True, "id": 13},
             response_only=True,
         )
@@ -248,7 +221,7 @@ class QueueLinkListView(APIView):
 class QueueLinkDeleteView(APIView):
     """
     DELETE /queue/link/<id>?token=<uuid>
-    Удаляет задание из очереди (best-effort revoke если задача ещё выполняется).
+    Удаляет задание из очереди (best-effort revoke, если задача ещё выполняется)
     Ответ: {deleted: true, id: <id>}
     """
 

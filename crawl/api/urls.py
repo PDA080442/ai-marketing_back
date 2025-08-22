@@ -15,5 +15,6 @@ urlpatterns = [
     path("problems/score/", ProblemScoreView.as_view()),
     # RECOMMENDATIONS
     path("recommendations/list/", RecommendationListView.as_view()),
+    # DEBUG
     path("problems/analyze/", AnalyzeNowView.as_view()),
 ]

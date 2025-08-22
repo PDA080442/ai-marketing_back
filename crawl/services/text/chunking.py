@@ -1,4 +1,3 @@
-# crawl/services/text/chunking.py
 from __future__ import annotations
 import re
 from typing import List, Tuple, Optional
@@ -62,8 +61,8 @@ def greedy_pack(
     overlap_sentences: int = 1,
 ) -> List[str]:
     """
-    Собираем чанки по предложениям, не превышая max_tokens.
-    Минимизируем недозаполненность (min_tokens) и даём перекрытие overlap_sentences.
+    Собираем чанки по предложениям, не превышая max_tokens
+    Минимизируем недозаполненность (min_tokens) и даём перекрытие overlap_sentences
     """
     chunks: List[str] = []
     i = 0
@@ -83,7 +82,7 @@ def greedy_pack(
             tok_sum = cand_tokens
             j += 1
 
-        # если вообще не влезло ни одно предложение — форс-делим внутри
+        # если вообще не влезло ни одно предложение - форс-делим внутри
         if not current:
             # жёсткий отрезок по символам
             hard = sentences[j]
@@ -109,7 +108,7 @@ def greedy_pack(
             i = j
             continue
 
-        # если недобор и можно прихватить ещё — уже нельзя (упрёмся в max), поэтому принимаем
+        # если недобор и можно прихватить ещё - уже нельзя (упрёмся в max), поэтому принимаем
         chunk_text = " ".join(current).strip()
         if tok_sum < min_tokens and j < n:
             # попробуем одно доп.предложение, если влезет
