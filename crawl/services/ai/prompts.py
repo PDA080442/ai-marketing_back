@@ -45,7 +45,11 @@ SYSTEM_PROMPT = (
     "Answer ONLY with valid JSON without markdown fences and text outside the object.\n"
     "The structure of the answer is strictly fixed.\n"
     "Also, I want you to answer only in English.\n",
-    "Do only what I said",
+    "Important rules:\n",
+    "1. All fields MUST be in English.  \n",
+    "2. Even if the original text (headings, excerpts, or content) is in another language, ALWAYS translate it into English.\n",
+    "3. Never copy input text as-is if it is not English. Translate instead.\n",
+    "4. Do only what I said",
 )
 
 # Небольшая «схема» для модели — не валидатор, а подсказка о формате.
