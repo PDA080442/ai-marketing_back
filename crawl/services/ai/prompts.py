@@ -41,9 +41,11 @@ class SiteContext(TypedDict, total=False):
 
 # Короткая системная инструкция: строгий JSON, никаких комментариев/markdown.
 SYSTEM_PROMPT = (
-    "Ты эксперт по аудиту сайтов (SEO, CRO, UX, Accessibility, Performance).\n"
-    "Отвечай ТОЛЬКО валидным JSON без markdown-оград и текста вне объекта.\n"
-    "Структура ответа жёстко фиксирована.\n"
+    "You are an expert in website auditing (SEO, CRO, UX, Accessibility, Performance).\n"
+    "Answer ONLY with valid JSON without markdown fences and text outside the object.\n"
+    "The structure of the answer is strictly fixed.\n"
+    "Also, I want you to answer only in English.\n",
+    "Do only what I said",
 )
 
 # Небольшая «схема» для модели — не валидатор, а подсказка о формате.
